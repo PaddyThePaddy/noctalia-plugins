@@ -380,6 +380,7 @@ return function(t)
       ["zz-all"] = 'script=echo "$1/$NOCTALIA_NOTIFICATION_IS_UPDATE" >> "$HOME/all.log"',
     },
     rules_file = "",
+    open_editor = false,
     native_overrides = true,
     respect_dnd = true,
     honor_sound_hints = false,
@@ -557,7 +558,7 @@ return function(t)
     t.truthy(rtext:find("no native filter possible", 1, true) or rtext:find("Noctalia overrides ignored", 1, true))
 
     local settings = findButton(host.tree, function(p)
-      return p.tooltip == "Edit rules"
+      return p.tooltip == "Plugin settings"
     end)
     settings.props.onClick()
     t.eq(host.openedSettings, 1)
@@ -566,6 +567,195 @@ return function(t)
     host.stream(notifyLine({ app = "Slack", summary = "mention live", cookie = 70 }))
     host.drain()
     t.truthy(allText(host.tree):find("Rules", 1, true))
+  end)
+
+  local function findInput(tree, field)
+    local found
+    walk(tree, function(n)
+      if found == nil and n.kind == "input" and n.props.key and n.props.key:find("-" .. field .. "-", 1, true) then
+        found = n
+      end
+    end)
+    return found
+  end
+  local function buttonText(text)
+    return findButton(host.tree, function(p)
+      return p.text == text
+    end)
+  end
+
+  t.case("panel: rule editor adds a rule that works", function()
+    buttonText("Add rule").props.onClick()
+    t.truthy(allText(host.tree):find("When a notification matches", 1, true), "form shown")
+    t.eq(findInput(host.tree, "name").props.value, "rule")
+    findInput(host.tree, "name").props.onChange("mail")
+    findInput(host.tree, "appname").props.onChange("Thunderbird")
+    findInput(host.tree, "sound").props.onChange("message-new-instant")
+    local save = buttonText("Save")
+    t.eq(save.props.enabled, true)
+    save.props.onClick()
+    host.drain()
+    local list = json.decode(host.noctalia.readFile(tmp .. "/plugindata/rules.json"))
+    t.eq(list.rules[1].name, "mail")
+    t.eq(list.rules[1].values.appname, "Thunderbird")
+    local first = host.state.status.rules[1]
+    t.eq(first.name, "mail")
+    t.eq(first.origin, "editor")
+    t.truthy(allText(host.tree):find("Saved mail", 1, true))
+
+    local before = #host.played
+    host.stream(notifyLine({ app = "Thunderbird", summary = "New mail", cookie = 80 }))
+    host.drain()
+    t.eq(#host.played, before + 1)
+    t.eq(host.state.history[1].matched[1], "mail")
+    -- the custom sound mutes Noctalia's own through a native filter
+    t.truthy(host.noctalia.readFile(nativeFile):find('match = "thunderbird"', 1, true))
+  end)
+
+  t.case("panel: form validation blocks bad rules", function()
+    buttonText("Add rule").props.onClick()
+    findInput(host.tree, "name").props.onChange("mail")
+    t.eq(buttonText("Save").props.enabled, false)
+    t.truthy(allText(host.tree):find("another rule is already called 'mail'", 1, true))
+    findInput(host.tree, "name").props.onChange("pager")
+    findInput(host.tree, "appname").props.onChange("re:(oops")
+    t.eq(buttonText("Save").props.enabled, false)
+    t.truthy(allText(host.tree):find("invalid regex", 1, true))
+    findInput(host.tree, "appname").props.onChange("Pager")
+    findInput(host.tree, "extra").props.onChange("hint:x=1; is_update=false")
+    t.truthy(allText(host.tree):find("rule has no actions", 1, true))
+    -- a Noctalia override on a rule native filters can't express
+    findInput(host.tree, "extra").props.onChange("hint:x=1")
+    buttonText("Silence completely").props.onClick()
+    t.truthy(allText(host.tree):find("can't apply to this rule", 1, true), allText(host.tree))
+    t.truthy(allText(host.tree):find("show_toast=false", 1, true), "spec preview")
+    -- sound preview through the service
+    findInput(host.tree, "sound").props.onChange("bell")
+    findButton(host.tree, function(p)
+      return p.tooltip == "Play this sound"
+    end).props.onClick()
+    t.eq(host.state.soundPreview.status, "failed")
+    t.truthy(allText(host.tree):find("cannot play bell: not found in sound theme", 1, true))
+    buttonText("Cancel").props.onClick()
+    t.eq(#json.decode(host.noctalia.readFile(tmp .. "/plugindata/rules.json")).rules, 1, "cancel saves nothing")
+  end)
+
+  t.case("panel: Settings rules move into the editor", function()
+    local count = host.state.status.ruleCount
+    local edit = buttonText("Edit in rule editor")
+    t.truthy(edit, "Settings rules offer the editor")
+    edit.props.onClick()
+    t.eq(findInput(host.tree, "appname").props.value, "Slack")
+    t.eq(findInput(host.tree, "script").props.value, "~/bin/hook.sh")
+    buttonText("Save").props.onClick()
+    host.drain()
+    local s = host.state.status
+    t.eq(s.ruleCount, count, "the editor copy replaces the Settings rule")
+    t.eq(s.rules[2].name, "10-slack")
+    t.eq(s.rules[2].origin, "editor")
+    t.eq(s.shadowed[1], "10-slack")
+    t.truthy(allText(host.tree):find("Replaced by editor rules of the same name: 10-slack", 1, true))
+  end)
+
+  t.case("panel: reorder, disable and delete editor rules", function()
+    local down = findButton(host.tree, function(p)
+      return p.tooltip and p.tooltip:find("^Move down") ~= nil
+    end)
+    down.props.onClick()
+    host.drain()
+    t.eq(host.state.status.rules[1].name, "10-slack")
+    t.eq(host.state.status.rules[2].name, "mail")
+    local toggle
+    walk(host.tree, function(n)
+      if toggle == nil and n.kind == "toggle" and n.props.key == "enabled-mail" then
+        toggle = n
+      end
+    end)
+    toggle.props.onChange("false")
+    host.drain()
+    t.eq(host.state.status.rules[2].enabled, false)
+    -- the trash button needs a second click
+    local function trashFor()
+      local cardNode
+      walk(host.tree, function(n)
+        if cardNode == nil and n.props and n.props.key == "rule-mail" then
+          cardNode = n
+        end
+      end)
+      return findButton(cardNode, function(p)
+        return p.glyph == "trash"
+      end)
+    end
+    trashFor().props.onClick()
+    t.eq(host.state.status.rules[2].name, "mail")
+    trashFor().props.onClick()
+    host.drain()
+    t.eq(host.state.status.rules[2].name, "20-spotify")
+    t.eq(#json.decode(host.noctalia.readFile(tmp .. "/plugindata/rules.json")).rules, 1)
+  end)
+
+  t.case("panel: create a rule from a recent notification", function()
+    findButton(host.tree, function(p)
+      return p.text and p.text:find("^Recent") ~= nil
+    end).props.onClick()
+    local cardNode
+    walk(host.tree, function(n)
+      if cardNode == nil and n.kind == "column" and type(n.props.onClick) == "function" then
+        cardNode = n
+      end
+    end)
+    cardNode.props.onClick()
+    buttonText("Create rule").props.onClick()
+    t.eq(findInput(host.tree, "appname").props.value, "Thunderbird")
+    t.eq(findInput(host.tree, "name").props.value, "thunderbird")
+    t.truthy(allText(host.tree):find("this notification: New mail", 1, true))
+    buttonText("Cancel").props.onClick()
+  end)
+
+  t.case("service: broken editor file is reported, not lost", function()
+    host.noctalia.writeFile(tmp .. "/plugindata/rules.json", "{ nope")
+    service.onIpc("reload", "")
+    host.drain()
+    local errs = table.concat(host.state.status.fileErrors, "\n")
+    t.truthy(errs:find("not valid JSON", 1, true), errs)
+    t.eq(host.noctalia.readFile(tmp .. "/plugindata/rules.json"), "{ nope")
+    -- IPC save with JSON text works too
+    service.onIpc("editor-save", '[{"name":"ipc","values":{"appname":"X","sound":"bell"}}]')
+    host.drain()
+    t.eq(host.state.status.rules[1].name, "ipc")
+    service.onIpc("editor-save", "[]")
+    host.drain()
+    t.eq(host.state.status.rules[1].origin, "settings")
+  end)
+
+  t.case("service: 'Open rule editor' switch opens the panel and resets", function()
+    host.toggledPanel = nil
+    local runsBefore = #host.runs
+    config.open_editor = true
+    service.onConfigChanged()
+    host.drain()
+    t.eq(host.toggledPanel, "paddy/notification-rules:inspector")
+    local reset
+    for i = runsBefore + 1, #host.runs do
+      local argv = host.runs[i].argv
+      if type(argv) == "table" and argv[3] == "config-set" then
+        reset = argv
+      end
+    end
+    t.truthy(reset, "switch reset requested")
+    t.eq(reset[4], 'plugin_settings."paddy/notification-rules".open_editor')
+    t.eq(reset[5], "false")
+    -- the panel follows to the Rules tab
+    t.truthy(findButton(host.tree, function(p)
+      return p.text == "Add rule"
+    end), "rules tab shown")
+    -- other setting changes while it is still on do not reopen it
+    host.toggledPanel = nil
+    service.onConfigChanged()
+    t.eq(host.toggledPanel, nil)
+    config.open_editor = false
+    service.onConfigChanged()
+    host.drain()
   end)
 
   t.case("widget and shortcut", function()

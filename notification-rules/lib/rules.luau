@@ -308,6 +308,7 @@ function M.build(name, kvs, origin)
     errors = {},
     warnings = {},
     keys = {},
+    pairs = kvs, -- as written, so the rule editor can import it
   }
 
   -- First pass: options that influence how criteria compile.

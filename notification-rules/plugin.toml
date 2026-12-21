@@ -1,6 +1,6 @@
 id           = "paddy/notification-rules"
 name         = "Notification Rules"
-version      = "1.0.0"
+version      = "1.1.0"
 plugin_api   = 43
 author       = "paddy"
 license      = "MIT"
@@ -13,8 +13,18 @@ dependencies = ["busctl"]
 # Plugin-level settings (Settings -> Plugins -> Notification Rules)
 # ---------------------------------------------------------------------------
 
-# The rules themselves: rule name -> "key=value; key=value ..."
-# Rules run in name order. See README.md for every key.
+# Settings has no button control: switching this on opens the rule editor
+# panel, and the service switches it back off (noctalia msg config-set).
+[[setting]]
+key             = "open_editor"
+type            = "bool"
+label_key       = "settings.open_editor.label"
+description_key = "settings.open_editor.description"
+default         = false
+
+# Rules in text form: rule name -> "key=value; key=value ..."
+# Rules run in name order, after the rules made in the panel's rule editor
+# (which keeps its own list in the plugin data folder). See README.md.
 [[setting]]
 key             = "rules"
 type            = "string_map"
@@ -92,7 +102,8 @@ id    = "service"
 entry = "service.luau"
 
 # ---------------------------------------------------------------------------
-# Panel: rule inspector (recent notifications, matched rules, rule status)
+# Panel: rule editor and inspector (recent notifications, matched rules,
+# add / edit / reorder rules in a form)
 #   noctalia msg panel-toggle paddy/notification-rules:inspector
 # ---------------------------------------------------------------------------
 

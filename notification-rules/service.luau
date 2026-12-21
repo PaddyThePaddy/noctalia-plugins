@@ -13,8 +13,10 @@ local rules = require("./lib/rules.luau")
 local notification = require("./lib/notification.luau")
 local native = require("./lib/native.luau")
 local script = require("./lib/script.luau")
+local editor = require("./lib/editor.luau")
 
 local PLUGIN_ID = "paddy/notification-rules"
+local PANEL_ID = PLUGIN_ID .. ":inspector"
 local ID_WAIT_MS = 1500 -- how long scripts wait for the notification id
 local FILE_POLL_MS = 3000 -- rules file change detection
 local NATIVE_RESYNC_MS = 10 * 60 * 1000 -- pick up filters the user added
@@ -43,6 +45,11 @@ local dndCache = { value = nil, at = 0 }
 local lastFilePoll = 0
 local lastNativeSync = 0
 local lastCommandNonce = nil
+local editorList = {} -- rules made in the panel's editor (lib/editor.luau entries)
+local editorErrors = {}
+local editorSaveNonce = nil -- the last panel save applied
+local shadowed = {} -- names of Settings / file rules replaced by an editor rule
+local openEditorSeen = false -- last value of the "Open rule editor" switch
 
 local function cfg(key, fallback)
   local v = noctalia.getConfig(key)
@@ -161,6 +168,9 @@ local function ruleView(rule, index)
     nativeWanted = map ~= nil and next(map.props) ~= nil,
     soundError = soundError,
     matches = 0,
+    -- what the rule was written as, so the panel can open it in the editor
+    pairs = rule.origin ~= "editor" and rule.pairs or nil,
+    spec = rule.origin ~= "editor" and rule.spec or nil,
   }
 end
 
@@ -191,7 +201,16 @@ local function publishStatus()
     rules = views,
     rulesFile = rulesFilePath,
     fileErrors = fileErrors,
+    shadowed = shadowed,
     seq = seq,
+  })
+end
+
+local function publishEditor()
+  noctalia.state.set("editor", {
+    rules = editorList,
+    errors = editorErrors,
+    savedNonce = editorSaveNonce,
   })
 end
 
@@ -230,6 +249,58 @@ local function savePersisted()
   if path ~= nil then
     noctalia.writeFile(path, noctalia.json.encode({ paused = paused }))
   end
+end
+
+-- ---------------------------------------------------------------------------
+-- Rules made in the panel's editor (plugin data folder, rules.json)
+
+local function editorFile()
+  local dir = noctalia.pluginDataDir()
+  if dir == nil then
+    return nil
+  end
+  return dir .. "/" .. editor.FILE_NAME
+end
+
+local function loadEditorRules()
+  editorList = {}
+  editorErrors = {}
+  local path = editorFile()
+  if path == nil or not noctalia.fileExists(path) then
+    return
+  end
+  local raw, err = noctalia.readFile(path)
+  if raw == nil then
+    table.insert(editorErrors, "cannot read " .. path .. ": " .. tostring(err))
+    return
+  end
+  local data = noctalia.json.decode(raw)
+  if type(data) ~= "table" then
+    table.insert(editorErrors, path .. " is not valid JSON; fix or delete it (saving from the editor replaces it)")
+    return
+  end
+  local errs
+  editorList, errs = editor.normalizeList(data)
+  for _, e in ipairs(errs) do
+    table.insert(editorErrors, editor.FILE_NAME .. ": " .. e)
+  end
+end
+
+-- Returns ok, err.
+local function saveEditorRules(list)
+  local path = editorFile()
+  if path == nil then
+    return false, "the plugin data folder is not available"
+  end
+  local text = editor.encode(list, noctalia.json.encode)
+  if text == nil then
+    return false, "cannot encode the rules"
+  end
+  local ok, err = noctalia.writeFile(path, text)
+  if not ok then
+    return false, "cannot write " .. path .. ": " .. tostring(err)
+  end
+  return true
 end
 
 -- ---------------------------------------------------------------------------
@@ -756,8 +827,29 @@ end
 -- Rules loading
 
 local function loadRules()
-  local list = rules.fromSettingsMap(cfg("rules", {}))
+  loadEditorRules()
+  local list = editor.buildRules(editorList)
+  local editorNames = {}
+  for _, e in ipairs(editorList) do
+    editorNames[e.name] = true
+  end
+  shadowed = {}
+  -- An editor rule replaces a Settings / file rule of the same name: that is
+  -- how a rule is moved into the editor.
+  local function addAll(from)
+    for _, r in ipairs(from) do
+      if editorNames[r.name] then
+        table.insert(shadowed, r.name)
+      else
+        table.insert(list, r)
+      end
+    end
+  end
+  addAll(rules.fromSettingsMap(cfg("rules", {})))
   fileErrors = {}
+  for _, e in ipairs(editorErrors) do
+    table.insert(fileErrors, e)
+  end
   rulesFilePath = trim(cfg("rules_file", ""))
   rulesFileMtime = nil
   if rulesFilePath ~= "" then
@@ -769,9 +861,7 @@ local function loadRules()
       table.insert(fileErrors, "cannot read " .. rulesFilePath .. ": " .. tostring(err))
     else
       local fileRules, errs = rules.fromIni(text, basename(path))
-      for _, r in ipairs(fileRules) do
-        table.insert(list, r)
-      end
+      addAll(fileRules)
       for _, e in ipairs(errs) do
         table.insert(fileErrors, e)
       end
@@ -796,6 +886,7 @@ local function loadRules()
   end
   preloadSounds()
   syncNative()
+  publishEditor()
   publishStatus()
 end
 
@@ -856,7 +947,50 @@ local function testNotification(payload)
   })
 end
 
-local function runCommand(op, payload)
+local function previewSound(value)
+  value = trim(tostring(value or ""))
+  local result = { value = value, at = now() }
+  if value == "" or string.lower(value) == "none" then
+    result.status = "failed"
+    result.detail = "no sound"
+  else
+    resolvedSounds[value] = nil -- the user may just have added the file
+    local path, err = resolveSound(value)
+    if path == nil then
+      result.status = "failed"
+      result.detail = err
+    else
+      result.status, result.detail = playFile(path)
+      result.path = path
+    end
+  end
+  noctalia.state.set("soundPreview", result)
+end
+
+local function editorSave(payload, nonce)
+  if type(payload) == "string" then
+    payload = noctalia.json.decode(payload)
+  end
+  local list, errs = editor.normalizeList(payload)
+  editorSaveNonce = nonce
+  if #errs > 0 then
+    noctalia.log("notification-rules: editor rules not saved: " .. table.concat(errs, "; "))
+    editorErrors = errs
+    publishEditor()
+    return false
+  end
+  local ok, err = saveEditorRules(list)
+  if not ok then
+    noctalia.log("notification-rules: " .. tostring(err))
+    editorErrors = { err }
+    publishEditor()
+    return false
+  end
+  loadRules()
+  return true
+end
+
+local function runCommand(op, payload, nonce)
   if op == "reload" then
     loadRules()
   elseif op == "resync" then
@@ -870,6 +1004,10 @@ local function runCommand(op, payload)
   elseif op == "clear-history" then
     history = {}
     publishHistory()
+  elseif op == "editor-save" then
+    return editorSave(payload, nonce)
+  elseif op == "preview-sound" then
+    previewSound(payload)
   elseif op == "test" or op == "dry-run" then
     local n = testNotification(payload)
     handleNotification(n, { test = true, dryRun = op == "dry-run" })
@@ -890,7 +1028,7 @@ local function onCommand(cmd)
     return
   end
   lastCommandNonce = cmd.nonce
-  runCommand(cmd.op, cmd.payload)
+  runCommand(cmd.op, cmd.payload, cmd.nonce)
 end
 
 -- ---------------------------------------------------------------------------
@@ -913,7 +1051,33 @@ function update()
   end
 end
 
+-- The "Open rule editor" switch in Settings works as a button: opening the
+-- panel when it is switched on, then switching itself back off.
+local function resetOpenEditorSwitch()
+  noctalia.runAsync({
+    "noctalia", "msg", "config-set", 'plugin_settings."' .. PLUGIN_ID .. '".open_editor', "false",
+  }, function(res)
+    if res.exitCode ~= 0 or string.find(res.stdout or "", "^error") then
+      noctalia.log("notification-rules: cannot switch 'Open rule editor' back off: "
+        .. trim((res.stdout or "") .. " " .. (res.stderr or "")))
+    end
+  end, 3000)
+end
+
+local function checkOpenEditorSwitch(atStart)
+  local on = cfg("open_editor", false) == true
+  if on and not openEditorSeen then
+    if not atStart then -- left on from before: just switch it off
+      noctalia.state.set("panelTab", { tab = "rules", at = now() })
+      noctalia.togglePanel(PANEL_ID)
+    end
+    resetOpenEditorSwitch()
+  end
+  openEditorSeen = on
+end
+
 function onConfigChanged()
+  checkOpenEditorSwitch(false)
   loadRules()
   trimHistory() -- the history size may have shrunk
   publishHistory()
@@ -950,6 +1114,7 @@ if type(previous) == "table" then
     end
   end
 end
+checkOpenEditorSwitch(true)
 loadRules()
 startMonitor()
 publishHistory()

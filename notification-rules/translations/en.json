@@ -1,12 +1,16 @@
 {
   "settings": {
+    "open_editor": {
+      "label": "Open rule editor",
+      "description": "Switch on to open the panel where you add and edit rules, one field per setting. It switches itself back off."
+    },
     "rules": {
-      "label": "Rules",
-      "description": "Name -> rule. Rules run in name order (prefix names with 10-, 20- ...). A rule is key=value pairs separated by ';', e.g.  appname=Slack; summary=*mention*; sound=~/sounds/ping.ogg; script=~/bin/on-mention.sh. Match keys: appname summary body text icon category desktop_entry stack_tag urgency transient is_update hint:<name> (globs; prefix re: for regex, ! to negate). Actions: sound script stop. Noctalia overrides: show_toast save_history play_sound bypass_dnd allow_permanent timeout suppress. Open the Notification Rules panel to see matches and errors."
+      "label": "Rules (text form)",
+      "description": "Easier: open the Notification Rules panel (bar widget, control-center tile or noctalia msg panel-toggle paddy/notification-rules:inspector) and use Rules → Add rule, which has a field for each property. Here: name -> rule, run in name order after the editor's rules. A rule is key=value pairs separated by ';', e.g.  appname=Slack; summary=*mention*; sound=~/sounds/ping.ogg. Match keys: appname summary body text icon category desktop_entry stack_tag urgency transient is_update hint:<name> (globs; prefix re: for regex, ! to negate). Actions: sound script stop. Noctalia overrides: show_toast save_history play_sound bypass_dnd allow_permanent timeout suppress."
     },
     "rules_file": {
       "label": "Rules file",
-      "description": "Optional dunstrc-style file with more rules ([name] sections with key = value lines). They run after the rules above. The file is reloaded when it changes."
+      "description": "Optional dunstrc-style file with more rules ([name] sections with key = value lines). They run after the editor's and the Settings rules. The file is reloaded when it changes."
     },
     "native_overrides": {
       "label": "Apply Noctalia overrides",

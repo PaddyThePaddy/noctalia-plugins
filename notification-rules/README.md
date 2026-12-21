@@ -8,9 +8,11 @@ property of a notification and:
 - **override Noctalia's own behaviour** per rule: toast, history, Noctalia's
   notification sound, Do Not Disturb bypass, persistence and display time.
 
-Rules are edited right in **Settings → Plugins → Notification Rules**, or in a
-dunstrc-style rules file. An inspector panel shows every notification, the rules
-it matched and what happened, and copies ready-made rules to the clipboard.
+Rules are made in the plugin's panel, in a form with a field for each property
+(app name, title, sound, script, popup, history ...). They can also be written
+as text in **Settings → Plugins → Notification Rules** or in a dunstrc-style
+rules file. The panel also shows every notification, the rules it matched and
+what happened.
 
 ## Requirements
 
@@ -20,27 +22,37 @@ it matched and what happened, and copies ready-made rules to the clipboard.
 ## Quick start
 
 1. Enable the plugin (`noctalia msg plugins enable paddy/notification-rules`).
-2. Open **Settings → Plugins → Notification Rules** (the gear on the row).
-3. Under **Rules**, add an entry. The left side is the rule's name, the right
-   side the rule:
+2. Open the panel: switch on **Open rule editor** in Settings → Plugins →
+   Notification Rules, use the **Notification Rules** bar widget or
+   control-center tile (right click), or run
+   `noctalia msg panel-toggle paddy/notification-rules:inspector`.
+3. Go to **Rules → Add rule** and fill in the form:
+   - **When a notification matches**: app name, title, body, urgency,
+     category ... Empty fields match anything.
+   - **Then do this**: a sound (pick a theme sound or type a file path, ▶
+     plays it), a script, stop here.
+   - **Noctalia's own behaviour**: show popup, keep in history, Noctalia's
+     sound, show during Do Not Disturb, display time; **Silence completely**
+     sets popup, history and sound to *No*.
+   - **More keys**: anything else, in [rule syntax](#rule-syntax).
 
-   | Name          | Rule                                                              |
-   | ------------- | ----------------------------------------------------------------- |
-   | `10-slack`    | `appname=Slack; summary=*mention*; sound=~/sounds/ping.ogg`        |
-   | `20-spotify`  | `appname=Spotify; suppress=true`                                   |
-   | `30-critical` | `urgency=critical; bypass_dnd=true; script=~/bin/page-me.sh`       |
+   Problems (bad patterns, duplicate names, overrides Noctalia can't apply)
+   show up under **Check** while you type, and **Save** applies the rule
+   right away.
+4. Send yourself a notification (`notify-send -a Slack "a mention" hi`) and
+   watch it in the **Recent** tab.
 
-4. Open the inspector to watch rules work:
-   `noctalia msg panel-toggle paddy/notification-rules:inspector`
-   (or add the **Notification Rules** bar widget / control-center tile).
+The fastest way to a rule: click a notification in **Recent** and use
+**Create rule**, which fills in its app name.
 
-Click a notification in the inspector and use **Copy as rule** to get a rule
-that matches it, ready to paste into Settings.
+In the rule list, the toggle on each rule enables or disables it, ↑ ↓ change
+the order and the trash can deletes it (click twice).
 
 ## How rules are evaluated
 
-- Rules run **in order**: Settings rules sorted by name (prefix names with
-  `10-`, `20-`, ... to order them), then the rules file in file order.
+- Rules run **in order**: the editor's rules top to bottom, then Settings
+  rules sorted by name (prefix names with `10-`, `20-`, ... to order them),
+  then the rules file in file order.
 - All criteria of a rule must match. A rule without criteria matches every
   notification.
 - For every property (sound, show_toast, save_history, ...) the **first matching
@@ -49,8 +61,24 @@ that matches it, ready to paste into Settings.
 - **Scripts of all matching rules run**, in order.
 - `stop=true` ends evaluation after that rule.
 
+## Where rules live
+
+| Source        | Edited in                                    | Stored in                                                       |
+| ------------- | -------------------------------------------- | --------------------------------------------------------------- |
+| Rule editor   | the panel's **Rules** tab                    | `rules.json` in the plugin data folder (`~/.local/state/noctalia/plugins/data/paddy/notification-rules/`) |
+| Settings      | Settings → Plugins → Notification Rules      | Noctalia's config (`[plugin_settings."paddy/notification-rules".rules]`) |
+| Rules file    | any text editor                              | the file named in **Rules file**                                |
+
+Settings and rules-file rules are listed read-only in the panel. **Edit in rule
+editor** opens one in the form, and **Move all into editor** copies them all.
+Once saved, an editor rule **replaces** any Settings or rules-file rule with the
+same name. The panel then lists the replaced names so you can delete the
+originals. The copy button under **Check** gives a rule in Settings syntax, for
+`config.toml`.
+
 ## Rule syntax
 
+The keys below are the same everywhere; the form's fields are named after them.
 In Settings a rule is `key=value` pairs separated by `;`. Values may be
 double-quoted (`summary="a; b"`, with `\"` and `\\` escapes); in unquoted values
 `\;` is a literal semicolon.
@@ -211,7 +239,8 @@ See [examples/copy-otp.sh](examples/copy-otp.sh).
 
 | Setting                       | Default | Description                                                         |
 | ----------------------------- | ------- | ------------------------------------------------------------------- |
-| Rules                         | empty   | name → rule                                                         |
+| Open rule editor              | off     | switch on to open the rule editor panel; switches itself back off   |
+| Rules (text form)             | empty   | name → rule (the panel's rule editor is easier)                     |
 | Rules file                    | empty   | dunstrc-style file, reloaded when it changes                        |
 | Apply Noctalia overrides      | on      | write native filters for the override keys                          |
 | Respect Do Not Disturb        | on      | mute custom sounds during DND unless `bypass_dnd=true`              |
@@ -238,6 +267,8 @@ P=paddy/notification-rules:service
 noctalia msg plugin $P all reload          # re-read rules and resync native filters
 noctalia msg plugin $P all pause           # pause custom sounds and scripts (also: resume, toggle)
 noctalia msg plugin $P all clear-history   # clear the inspector
+noctalia msg plugin $P all editor-save '[{"name":"slack","values":{"appname":"Slack","sound":"bell"}}]'  # replace the editor's rules
+noctalia msg plugin $P all preview-sound message-new-instant   # play a sound value as a rule would
 noctalia msg plugin $P all dry-run '{"appname":"Slack","summary":"a mention"}'   # match only
 noctalia msg plugin $P all test '{"appname":"Slack","summary":"a mention","urgency":"critical"}'  # match and act
 noctalia msg panel-toggle paddy/notification-rules:inspector
