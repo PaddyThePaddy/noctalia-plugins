@@ -1,0 +1,51 @@
+{
+  "settings": {
+    "rules": {
+      "label": "Rules",
+      "description": "Name -> rule. Rules run in name order (prefix names with 10-, 20- ...). A rule is key=value pairs separated by ';', e.g.  appname=Slack; summary=*mention*; sound=~/sounds/ping.ogg; script=~/bin/on-mention.sh. Match keys: appname summary body text icon category desktop_entry stack_tag urgency transient is_update hint:<name> (globs; prefix re: for regex, ! to negate). Actions: sound script stop. Noctalia overrides: show_toast save_history play_sound bypass_dnd allow_permanent timeout suppress. Open the Notification Rules panel to see matches and errors."
+    },
+    "rules_file": {
+      "label": "Rules file",
+      "description": "Optional dunstrc-style file with more rules ([name] sections with key = value lines). They run after the rules above. The file is reloaded when it changes."
+    },
+    "native_overrides": {
+      "label": "Apply Noctalia overrides",
+      "description": "Write show_toast / save_history / play_sound / bypass_dnd / allow_permanent / timeout overrides as native notification filters (zz-notification-rules.toml in Noctalia's config folder). Rules with a custom sound also mute Noctalia's own notification sound."
+    },
+    "respect_dnd": {
+      "label": "Respect Do Not Disturb",
+      "description": "Do not play custom sounds while Do Not Disturb is on, unless the rule sets bypass_dnd=true. Scripts always run."
+    },
+    "honor_sound_hints": {
+      "label": "Play sounds requested by apps",
+      "description": "When no rule picks a sound, play the sound-file / sound-name hint an application attached to its notification."
+    },
+    "sound_command": {
+      "label": "Sound player command",
+      "description": "Leave empty to play sounds through Noctalia (wav, ogg, flac, opus, mp3; follows Noctalia's sound volume). Otherwise a command that receives the file as its last argument, e.g. pw-play --volume=0.6"
+    },
+    "script_timeout": {
+      "label": "Script timeout (seconds)",
+      "description": "Scripts still running after this are stopped. Background long jobs yourself (e.g. with setsid)."
+    },
+    "history_size": {
+      "label": "Inspector history size",
+      "description": "How many recent notifications the inspector panel keeps."
+    },
+    "glyph": {
+      "label": "Glyph"
+    },
+    "show_count": {
+      "label": "Show match count",
+      "description": "Show how many recent notifications matched a rule."
+    }
+  },
+  "title": "Notification Rules",
+  "status": {
+    "listening": "Listening",
+    "paused": "Paused",
+    "starting": "Starting",
+    "reconnecting": "Reconnecting",
+    "error": "Error"
+  }
+}

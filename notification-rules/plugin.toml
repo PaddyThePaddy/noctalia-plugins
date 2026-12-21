@@ -1,0 +1,134 @@
+id           = "paddy/notification-rules"
+name         = "Notification Rules"
+version      = "1.0.0"
+plugin_api   = 43
+author       = "paddy"
+license      = "MIT"
+icon         = "bell-cog"
+description  = "dunst-style notification rules: match any notification property, play custom sounds, run scripts, and override Noctalia's toast, history, sound and DND behaviour per rule."
+tags         = ["notifications", "sound", "automation", "service", "panel"]
+dependencies = ["busctl"]
+
+# ---------------------------------------------------------------------------
+# Plugin-level settings (Settings -> Plugins -> Notification Rules)
+# ---------------------------------------------------------------------------
+
+# The rules themselves: rule name -> "key=value; key=value ..."
+# Rules run in name order. See README.md for every key.
+[[setting]]
+key             = "rules"
+type            = "string_map"
+label_key       = "settings.rules.label"
+description_key = "settings.rules.description"
+default         = {}
+
+[[setting]]
+key             = "rules_file"
+type            = "file"
+label_key       = "settings.rules_file.label"
+description_key = "settings.rules_file.description"
+default         = ""
+
+[[setting]]
+key             = "native_overrides"
+type            = "bool"
+label_key       = "settings.native_overrides.label"
+description_key = "settings.native_overrides.description"
+default         = true
+
+[[setting]]
+key             = "respect_dnd"
+type            = "bool"
+label_key       = "settings.respect_dnd.label"
+description_key = "settings.respect_dnd.description"
+default         = true
+
+[[setting]]
+key             = "honor_sound_hints"
+type            = "bool"
+label_key       = "settings.honor_sound_hints.label"
+description_key = "settings.honor_sound_hints.description"
+default         = false
+advanced        = true
+
+[[setting]]
+key             = "sound_command"
+type            = "string"
+label_key       = "settings.sound_command.label"
+description_key = "settings.sound_command.description"
+default         = ""
+advanced        = true
+
+[[setting]]
+key             = "script_timeout"
+type            = "int"
+label_key       = "settings.script_timeout.label"
+description_key = "settings.script_timeout.description"
+default         = 30
+min             = 1
+max             = 60
+advanced        = true
+
+[[setting]]
+key             = "history_size"
+type            = "int"
+label_key       = "settings.history_size.label"
+description_key = "settings.history_size.description"
+default         = 50
+min             = 10
+max             = 200
+step            = 10
+advanced        = true
+
+# ---------------------------------------------------------------------------
+# Service: watches the session bus, applies rules, keeps native filters synced
+#   noctalia msg plugin paddy/notification-rules:service all <event> [payload]
+#   events: reload, resync, pause, resume, toggle, clear-history,
+#           test <json>, dry-run <json>
+# ---------------------------------------------------------------------------
+
+[[service]]
+id    = "service"
+entry = "service.luau"
+
+# ---------------------------------------------------------------------------
+# Panel: rule inspector (recent notifications, matched rules, rule status)
+#   noctalia msg panel-toggle paddy/notification-rules:inspector
+# ---------------------------------------------------------------------------
+
+[[panel]]
+id        = "inspector"
+entry     = "panel.luau"
+width     = 560
+height    = 680
+placement = "floating"
+position  = "center"
+
+# ---------------------------------------------------------------------------
+# Control-center tile: click pauses/resumes rules, right click opens the panel
+# ---------------------------------------------------------------------------
+
+[[shortcut]]
+id    = "toggle"
+entry = "shortcut.luau"
+
+# ---------------------------------------------------------------------------
+# Bar widget: click opens the panel, right click pauses/resumes
+# ---------------------------------------------------------------------------
+
+[[widget]]
+id    = "widget"
+entry = "widget.luau"
+
+  [[widget.setting]]
+  key             = "glyph"
+  type            = "glyph"
+  label_key       = "settings.glyph.label"
+  default         = "bell-cog"
+
+  [[widget.setting]]
+  key             = "show_count"
+  type            = "bool"
+  label_key       = "settings.show_count.label"
+  description_key = "settings.show_count.description"
+  default         = false

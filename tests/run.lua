@@ -9,6 +9,7 @@
 
 local root = arg and arg[0] and arg[0]:match("^(.*)/tests/run%.lua$") or "."
 package.path = root .. "/?.lua;" .. package.path
+_G.ROOT = root
 
 -- Minimal stand-in for Luau's relative require("./x.luau") used by the modules.
 local loaded = {}
@@ -29,7 +30,7 @@ local plainRequire = require
 function _G.require(name)
   local mod = type(name) == "string" and name:match("^%./(.-)%.luau$")
   if mod then
-    return loadModule(mod)
+    return loadModule((mod:gsub("^lib/", "")))
   end
   return plainRequire(name)
 end
@@ -75,11 +76,14 @@ function t.falsy(v, msg)
   end
 end
 
-local files = { "test_regex", "test_rules", "test_notification", "test_native", "test_script" }
+local files = { "test_regex", "test_rules", "test_notification", "test_native", "test_script", "test_service" }
 for _, f in ipairs(files) do
   local path = root .. "/tests/" .. f .. ".lua"
-  local chunk = loadfile(path)
-  if chunk then
+  local chunk, err = loadfile(path)
+  if not chunk then
+    failed = failed + 1
+    print("FAIL  cannot load " .. f .. ": " .. tostring(err))
+  else
     chunk()(t)
   end
 end
