@@ -490,8 +490,10 @@ end
 -- ---------------------------------------------------------------------------
 -- Evaluation
 
+-- Returns hit, slow (slow = the regex ran out of its backtracking budget and
+-- the criterion was treated as not matching).
 local function criterionMatches(c, n)
-  local hit
+  local hit, slow = false, false
   if c.field == "urgency" then
     hit = c.set[n.urgency] == true
   elseif c.field == "transient" then
@@ -499,44 +501,72 @@ local function criterionMatches(c, n)
   elseif c.field == "is_update" then
     hit = (n.isUpdate == true) == c.bool
   elseif c.field == "text" then
-    hit = c.re:test(n.summary or "") or c.re:test(n.body or "")
+    local a, errA = c.re:test(n.summary or "")
+    hit = a == true
+    if not hit then
+      local b, errB = c.re:test(n.body or "")
+      hit = b == true
+      slow = errA ~= nil or errB ~= nil
+    end
   else
     local value = notification.field(n, c.field)
-    if value == nil then
-      hit = false -- an absent hint never matches (but "!" turns that into a match)
-    else
-      hit = c.re:test(value) == true
+    if value ~= nil then -- an absent hint never matches (but "!" turns that into a match)
+      local r, err = c.re:test(value)
+      hit = r == true
+      slow = err ~= nil
     end
+  end
+  if slow then
+    return false, true -- unknown result: never let it match, negated or not
   end
   if c.negate then
-    return not hit
+    return not hit, false
   end
-  return hit
+  return hit, false
 end
 
+-- Returns matched, slow.
 function M.matches(rule, n)
   if not rule.valid or not rule.enabled then
-    return false
+    return false, false
   end
   for _, c in ipairs(rule.criteria) do
-    if not criterionMatches(c, n) then
-      return false
+    local hit, slow = criterionMatches(c, n)
+    if not hit then
+      return false, slow
     end
   end
-  return true
+  return true, false
 end
+
+-- CPU time allowed for one evaluation (seconds). Noctalia gives a plugin
+-- callback about 25 ms; the rest is left for sounds, scripts and bookkeeping.
+M.EVAL_BUDGET = 0.012
 
 -- Applies the matching rules in order. Like Noctalia's own filters, the first
 -- matching rule that sets a property decides it (a sound, "sound=none",
 -- bypass_dnd); scripts of every matching rule run; `stop` ends evaluation.
 -- Returns { matched = {names}, sound = value|nil, soundRule, soundOnUpdate,
---           scripts = { {command, rule} }, bypassDnd = bool }
+--           scripts = { {command, rule} }, bypassDnd = bool,
+--           slow = {rules whose pattern ran out of budget}, truncated = bool }
 function M.evaluate(rules, n)
-  local plan = { matched = {}, sound = nil, soundRule = nil, soundOnUpdate = false, scripts = {}, bypassDnd = false }
+  local plan = {
+    matched = {}, sound = nil, soundRule = nil, soundOnUpdate = false, scripts = {}, bypassDnd = false,
+    slow = {}, truncated = false,
+  }
   local soundDecided = false
   local dndDecided = false
+  local started = os.clock()
   for _, rule in ipairs(rules) do
-    if M.matches(rule, n) then
+    if os.clock() - started > M.EVAL_BUDGET then
+      plan.truncated = true
+      break
+    end
+    local matched, slow = M.matches(rule, n)
+    if slow then
+      table.insert(plan.slow, rule.name)
+    end
+    if matched then
       table.insert(plan.matched, rule.name)
       if rule.sound ~= nil and not soundDecided then
         soundDecided = true

@@ -177,6 +177,24 @@ return function(t)
     t.eq(d.soundRule, "zz-default")
   end)
 
+  t.case("evaluate: slow patterns never match, even negated", function()
+    local slowRule = rule("body=re:^(a+)+$; sound=a.ogg", "slow")
+    local negated = rule("body=!re:^(a+)+$; sound=b.ogg", "negated")
+    local note = n({ body = string.rep("a", 40) .. "b" })
+    local p = rules.evaluate({ slowRule, negated }, note)
+    t.eq(#p.matched, 0)
+    t.eq(table.concat(p.slow, ","), "slow,negated")
+  end)
+
+  t.case("evaluate: stops at the time budget", function()
+    local saved = rules.EVAL_BUDGET
+    rules.EVAL_BUDGET = -1
+    local p = rules.evaluate({ rule("sound=a.ogg") }, n({}))
+    rules.EVAL_BUDGET = saved
+    t.eq(p.truncated, true)
+    t.eq(#p.matched, 0)
+  end)
+
   t.case("settings map: ordered by name, errors kept per rule", function()
     local list = rules.fromSettingsMap({
       ["b-second"] = "appname=b; sound=b.ogg",

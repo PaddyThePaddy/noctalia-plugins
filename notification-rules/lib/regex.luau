@@ -23,7 +23,10 @@
 local M = {}
 
 local MAX_SUBJECT = 4096 -- codepoints; mirrors Noctalia's own regex input cap
-local MAX_STEPS = 200000 -- backtracking budget per test() call
+-- Backtracking budget per test() call. Plugin callbacks get ~25 ms of CPU and
+-- repeated overruns disable the runtime, so one pathological pattern must stay
+-- far below that (30k steps is a few ms; ordinary patterns need far fewer).
+local MAX_STEPS = 30000
 
 -- ---------------------------------------------------------------------------
 -- UTF-8 helpers

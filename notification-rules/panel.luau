@@ -195,6 +195,14 @@ local function historyCard(e)
   else
     table.insert(children, iconLine("filter", "no rule matched"))
   end
+  if e.slow ~= nil and #e.slow > 0 then
+    table.insert(children, iconLine("alert-triangle",
+      "pattern too slow for this notification, treated as no match: " .. table.concat(e.slow, ", "), "error"))
+  end
+  if e.truncated then
+    table.insert(children, iconLine("alert-triangle",
+      "rule evaluation stopped early (time budget); simplify slow regex rules", "error"))
+  end
   if e.sound ~= nil then
     table.insert(children, soundLine(e.sound))
   end

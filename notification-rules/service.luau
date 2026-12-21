@@ -523,6 +523,8 @@ local function handleNotification(n, opts)
     transient = n.transient,
     hints = {},
     matched = plan.matched,
+    slow = plan.slow,
+    truncated = plan.truncated,
     scripts = {},
     test = opts.test == true,
     dryRun = opts.dryRun == true,
@@ -534,6 +536,12 @@ local function handleNotification(n, opts)
     end
   end
   pushHistory(entry)
+  if #plan.slow > 0 or plan.truncated then
+    noctalia.log(
+      "notification-rules: slow rule patterns (" .. table.concat(plan.slow, ", ") .. ")"
+        .. (plan.truncated and "; evaluation stopped early to stay within the plugin time budget" or "")
+    )
+  end
 
   if paused or opts.dryRun then
     if plan.sound ~= nil then
