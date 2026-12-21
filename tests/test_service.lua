@@ -584,6 +584,17 @@ return function(t)
     t.eq(host.state.paused, false)
   end)
 
+  t.case("service: warns about generated filters copied into settings.toml", function()
+    t.eq(host.state.status.native.warning, nil)
+    sh("mkdir -p " .. q(tmp .. "/state/noctalia"))
+    host.noctalia.writeFile(tmp .. "/state/noctalia/settings.toml",
+      "[notification]\nfilter_order = [\"nrules-01-10-slack\"]\n\n[notification.filter.nrules-01-10-slack]\nenabled = true\n")
+    service.onIpc("resync", "")
+    host.drain()
+    t.truthy(host.state.status.native.warning ~= nil, "warning shown")
+    t.truthy(host.state.status.native.warning:find(tmp .. "/state/noctalia/settings.toml", 1, true))
+  end)
+
   t.case("service: disabling the plugin removes the native file", function()
     t.truthy(host.noctalia.readFile(nativeFile))
     service.onExit(0, "disable")

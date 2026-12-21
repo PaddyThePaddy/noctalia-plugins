@@ -84,20 +84,16 @@ local function envOr(name, fallback)
   return v
 end
 
+-- Mirrors Noctalia's own lookup: $NOCTALIA_CONFIG_HOME, else $XDG_CONFIG_HOME,
+-- else ~/.config - each followed by /noctalia (same for the state dir).
 local function configDir()
-  local d = noctalia.getenv("NOCTALIA_CONFIG_HOME")
-  if d ~= nil and d ~= "" then
-    return noctalia.expandPath(d)
-  end
-  return noctalia.expandPath(envOr("XDG_CONFIG_HOME", "~/.config")) .. "/noctalia"
+  local base = envOr("NOCTALIA_CONFIG_HOME", envOr("XDG_CONFIG_HOME", "~/.config"))
+  return noctalia.expandPath(base) .. "/noctalia"
 end
 
 local function stateSettingsFile()
-  local d = noctalia.getenv("NOCTALIA_STATE_HOME")
-  if d ~= nil and d ~= "" then
-    return noctalia.expandPath(d) .. "/settings.toml"
-  end
-  return noctalia.expandPath(envOr("XDG_STATE_HOME", "~/.local/state")) .. "/noctalia/settings.toml"
+  local base = envOr("NOCTALIA_STATE_HOME", envOr("XDG_STATE_HOME", "~/.local/state"))
+  return noctalia.expandPath(base) .. "/noctalia/settings.toml"
 end
 
 local function nativeFilePath()
