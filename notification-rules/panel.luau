@@ -314,13 +314,15 @@ local function ruleCard(r)
   if r.actions ~= "" then
     table.insert(children, iconLine("player-play", r.actions))
   end
-  if r.nativeWanted or r.nativeStatus == "unsupported" then
+  -- Only rules that ask for Noctalia overrides (or a custom sound, which mutes
+  -- Noctalia's own) need a native filter.
+  if r.nativeWanted and r.nativeStatus ~= "none" then
     local text = NATIVE_TEXT[r.nativeStatus] or r.nativeStatus
     if r.nativeFilter ~= nil then
       text ..= " " .. r.nativeFilter
     end
     local color = r.nativeStatus == "exact" and "on_surface_variant" or "tertiary"
-    if r.nativeStatus == "unsupported" and r.nativeWanted then
+    if r.nativeStatus == "unsupported" then
       text = "Noctalia overrides ignored: no native filter possible"
     end
     table.insert(children, iconLine("settings", text, color))

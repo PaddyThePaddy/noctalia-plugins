@@ -1,0 +1,16 @@
+# Noctalia plugin catalog for this source.
+# One [[plugin]] row per plugin subdirectory; keep it in sync with each
+# plugin.toml (Noctalia re-reads the manifest when a plugin is enabled).
+
+[[plugin]]
+id           = "paddy/notification-rules"
+name         = "Notification Rules"
+version      = "1.0.0"
+author       = "paddy"
+license      = "MIT"
+icon         = "bell-cog"
+description  = "dunst-style notification rules: match any notification property, play custom sounds, run scripts, and override Noctalia's toast, history, sound and DND behaviour per rule."
+deprecated   = false
+plugin_api   = 43
+tags         = ["notifications", "sound", "automation", "service", "panel"]
+dependencies = ["busctl"]
