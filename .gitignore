@@ -1,0 +1,6 @@
+# Editor / OS clutter
+*.swp
+*~
+.DS_Store
+.idea/
+.vscode/
