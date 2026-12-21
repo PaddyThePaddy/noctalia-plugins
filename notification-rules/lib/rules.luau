@@ -17,7 +17,7 @@
 --
 -- Actions:
 --   sound            file path, or a sound-theme name (e.g. message-new-instant),
---                    or "none" to cancel a sound set by an earlier rule
+--                    or "none" to play no custom sound (shields later rules)
 --   sound_on_update  also play the sound for replacing updates (default false)
 --   script           executable path or shell command, run with dunst-compatible
 --                    environment variables and arguments
@@ -30,6 +30,9 @@
 --   dunst aliases: skip_display, history_ignore, msg_urgency, match_transient
 --
 -- Rule options: enabled (true|false), case_sensitive (true|false)
+--
+-- Order: rules are checked in order and, like Noctalia's own filters, the first
+-- matching rule that sets a property wins. Scripts of all matching rules run.
 
 local regex = require("./regex.luau")
 local notification = require("./notification.luau")
@@ -523,20 +526,21 @@ function M.matches(rule, n)
   return true
 end
 
--- Applies every matching rule in order (dunst semantics): later sounds replace
--- earlier ones, scripts accumulate, `stop` ends evaluation.
+-- Applies the matching rules in order. Like Noctalia's own filters, the first
+-- matching rule that sets a property decides it (a sound, "sound=none",
+-- bypass_dnd); scripts of every matching rule run; `stop` ends evaluation.
 -- Returns { matched = {names}, sound = value|nil, soundRule, soundOnUpdate,
 --           scripts = { {command, rule} }, bypassDnd = bool }
 function M.evaluate(rules, n)
   local plan = { matched = {}, sound = nil, soundRule = nil, soundOnUpdate = false, scripts = {}, bypassDnd = false }
+  local soundDecided = false
+  local dndDecided = false
   for _, rule in ipairs(rules) do
     if M.matches(rule, n) then
       table.insert(plan.matched, rule.name)
-      if rule.sound ~= nil then
-        if string.lower(rule.sound) == "none" then
-          plan.sound = nil
-          plan.soundRule = nil
-        else
+      if rule.sound ~= nil and not soundDecided then
+        soundDecided = true
+        if string.lower(rule.sound) ~= "none" then
           plan.sound = rule.sound
           plan.soundRule = rule.name
           plan.soundOnUpdate = rule.soundOnUpdate
@@ -545,8 +549,9 @@ function M.evaluate(rules, n)
       for _, cmd in ipairs(rule.scripts) do
         table.insert(plan.scripts, { command = cmd, rule = rule.name })
       end
-      if rule.native.bypass_dnd == true then
-        plan.bypassDnd = true
+      if rule.native.bypass_dnd ~= nil and not dndDecided then
+        dndDecided = true
+        plan.bypassDnd = rule.native.bypass_dnd
       end
       if rule.stop then
         break

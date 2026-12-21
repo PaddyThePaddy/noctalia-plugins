@@ -238,6 +238,9 @@ function Parser:parseClass()
       lo = c
     end
     if type(lo) == "table" then
+      if self:peek() == 45 and self:peek(1) ~= nil and self:peek(1) ~= 93 then
+        perr(self, "a class escape cannot start a range")
+      end
       table.insert(node.items, lo)
     elseif self:peek() == 45 and self:peek(1) ~= nil and self:peek(1) ~= 93 then -- a-z
       self.pos = self.pos + 1
@@ -343,6 +346,8 @@ function Parser:parseAtom()
     return { t = "char", cp = e }, true
   elseif c == 42 or c == 43 or c == 63 then
     perr(self, "nothing to repeat")
+  elseif c == 123 then
+    perr(self, "unexpected { (write \\{ for a literal brace)")
   elseif c == 41 then
     perr(self, "unmatched )")
   end
@@ -364,9 +369,11 @@ function Parser:parseQuantified()
     self.pos = self.pos + 1
   elseif c == 123 then
     local lo, hi, ok = self:tryBraces()
-    if ok then
-      min, max = lo, hi
+    if not ok then
+      -- std::regex (Noctalia's native filters) rejects a stray brace
+      perr(self, "invalid {n,m} quantifier (write \\{ for a literal brace)")
     end
+    min, max = lo, hi
   end
   if min == nil then
     return atom

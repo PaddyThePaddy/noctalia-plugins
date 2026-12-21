@@ -149,25 +149,32 @@ return function(t)
     t.falsy(rules.matches(rule("bogus=1"), n({})))
   end)
 
-  t.case("evaluate: dunst-style merging", function()
+  t.case("evaluate: first matching rule decides each property", function()
     local list = {
-      rule("appname=*; sound=default.ogg; script=~/all.sh", "00-all"),
-      rule("appname=Slack; sound=slack.ogg; script=~/slack.sh", "10-slack"),
+      rule("appname=Slack; urgency=critical; bypass_dnd=true; sound=alarm.ogg; stop=true", "10-critical"),
       rule("summary=*quiet*; sound=none", "20-quiet"),
-      rule("appname=Slack; urgency=critical; bypass_dnd=true; stop=true", "30-critical"),
-      rule("appname=Slack; script=~/never.sh", "40-after-stop"),
+      rule("appname=Slack; sound=slack.ogg; script=~/slack.sh", "30-slack"),
+      rule("sound=default.ogg; script=~/all.sh", "zz-default"),
     }
     local p = rules.evaluate(list, n({ appName = "Slack", summary = "hey" }))
     t.eq(p.sound, "slack.ogg")
-    t.eq(p.soundRule, "10-slack")
-    t.eq(#p.scripts, 3)
-    t.eq(p.scripts[3].command, "~/never.sh")
+    t.eq(p.soundRule, "30-slack")
+    t.eq(#p.scripts, 2, "scripts of all matching rules run")
+    t.eq(p.bypassDnd, false)
 
-    local q = rules.evaluate(list, n({ appName = "Slack", summary = "be quiet", hints = { urgency = 2 } }))
-    t.eq(q.sound, nil)
-    t.eq(q.bypassDnd, true)
-    t.eq(#q.scripts, 2, "stop prevents the last rule")
-    t.eq(table.concat(q.matched, ","), "00-all,10-slack,20-quiet,30-critical")
+    local q = rules.evaluate(list, n({ appName = "Slack", summary = "be quiet" }))
+    t.eq(q.sound, nil, "sound=none shields later sounds")
+    t.eq(#q.scripts, 2)
+
+    local r = rules.evaluate(list, n({ appName = "Slack", summary = "be quiet", hints = { urgency = 2 } }))
+    t.eq(r.sound, "alarm.ogg")
+    t.eq(r.bypassDnd, true)
+    t.eq(#r.scripts, 0, "stop prevents later rules")
+    t.eq(table.concat(r.matched, ","), "10-critical")
+
+    local d = rules.evaluate(list, n({ appName = "Mail" }))
+    t.eq(d.sound, "default.ogg")
+    t.eq(d.soundRule, "zz-default")
   end)
 
   t.case("settings map: ordered by name, errors kept per rule", function()
