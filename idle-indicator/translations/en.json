@@ -1,0 +1,25 @@
+{
+  "settings": {
+    "text": {
+      "label": "Text",
+      "description": "Shown on the bar while idle: an emoji or any characters. Empty with Show glyph on shows only the glyph."
+    },
+    "show_glyph": {
+      "label": "Show glyph",
+      "description": "Show the icon below before the text (or alone, if Text is empty)."
+    },
+    "glyph": {
+      "label": "Glyph",
+      "description": "Icon shown when Show glyph is on."
+    },
+    "timeout": {
+      "label": "Idle timeout (seconds)",
+      "description": "0 follows swayidle: the shortest 'timeout' of the running swayidle (its arguments and config file). Otherwise idle after this many seconds without input."
+    },
+    "ignore_inhibitors": {
+      "label": "Ignore idle inhibitors",
+      "description": "Count only real input. Off (like swayidle): a fullscreen video, caffeine or another idle inhibitor keeps the session from counting as idle."
+    }
+  },
+  "title": "Idle Indicator"
+}

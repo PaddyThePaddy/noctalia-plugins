@@ -13,11 +13,32 @@ return function(t)
     local head = "\n" .. (text:match("^(.-)\n%[") or text)
     return head:match("\n" .. key .. "%s*=%s*([^\n]+)")
   end
-  t.case("catalog: matches plugin.toml", function()
-    local manifest = read("notification-rules/plugin.toml")
-    local catalog = read("catalog.toml"):gsub("^.-\n%[%[plugin%]%]\n", "\n")
-    for _, key in ipairs({ "id", "name", "version", "plugin_api", "author", "license", "icon", "description", "tags", "dependencies" }) do
-      t.eq(field(catalog, key), field(manifest, key), key)
-    end
+
+  -- split catalog.toml into its [[plugin]] rows
+  local rows = {}
+  local text = read("catalog.toml")
+  local starts = {}
+  for pos in text:gmatch("()%[%[plugin%]%]\n") do
+    table.insert(starts, pos)
+  end
+  for i, s in ipairs(starts) do
+    local e = (starts[i + 1] or (#text + 1)) - 1
+    table.insert(rows, "\n" .. text:sub(s, e):gsub("^%[%[plugin%]%]\n", ""))
+  end
+
+  t.case("catalog: one row per plugin", function()
+    t.eq(#rows, 2)
   end)
+
+  for _, row in ipairs(rows) do
+    local id = field(row, "id")
+    local dir = id and id:match('^"[^/]+/([^"]+)"$')
+    t.case("catalog: " .. tostring(dir) .. " matches plugin.toml", function()
+      t.truthy(dir, "catalog row has an id")
+      local manifest = read(dir .. "/plugin.toml")
+      for _, key in ipairs({ "id", "name", "version", "plugin_api", "author", "license", "icon", "description", "tags", "dependencies" }) do
+        t.eq(field(row, key), field(manifest, key), key)
+      end
+    end)
+  end
 end

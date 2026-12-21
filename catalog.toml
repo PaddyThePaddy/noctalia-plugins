@@ -14,3 +14,15 @@ deprecated   = false
 plugin_api   = 43
 tags         = ["notifications", "sound", "automation", "service", "panel"]
 dependencies = ["busctl"]
+
+[[plugin]]
+id           = "paddy/idle-indicator"
+name         = "Idle Indicator"
+version      = "1.0.0"
+author       = "paddy"
+license      = "MIT"
+icon         = "moon"
+description  = "Bar widget that stays hidden while you are active and shows a moon (or your own text) once the session is idle, following swayidle's timeout and idle inhibitors."
+deprecated   = false
+plugin_api   = 43
+tags         = ["idle", "swayidle", "bar", "widget"]
