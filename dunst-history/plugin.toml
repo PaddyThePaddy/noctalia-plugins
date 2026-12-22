@@ -1,0 +1,65 @@
+id           = "paddy/dunst-history"
+name         = "Dunst History"
+version      = "1.0.0"
+plugin_api   = 43
+author       = "paddy"
+license      = "MIT"
+icon         = "bell"
+description  = "Use dunst as the notification daemon and keep a history in Noctalia: a panel listing dunst's notification history (search, show again, copy, open link, remove, clear) and a bar widget with the unread count and do-not-disturb toggle."
+tags         = ["notifications", "dunst", "history", "panel", "widget"]
+dependencies = ["dunst", "busctl"]
+
+# ---------------------------------------------------------------------------
+# Service: follows dunst on the session bus and publishes its history
+#   noctalia msg plugin paddy/dunst-history:service all <command> [payload]
+#   commands: refresh, pop <id>, remove <id>, clear, close-all, pause, resume,
+#             toggle-pause, use-dunst, debug
+# ---------------------------------------------------------------------------
+
+[[service]]
+id    = "service"
+entry = "service.luau"
+
+# ---------------------------------------------------------------------------
+# Panel: the notification history
+#   noctalia msg panel-toggle paddy/dunst-history:history
+# ---------------------------------------------------------------------------
+
+[[panel]]
+id        = "history"
+entry     = "panel.luau"
+width     = 460
+height    = 640
+# Attached to the bar of the widget that opened it, next to that widget.
+# Opened another way (IPC, keybinding) it attaches to the first bar.
+placement       = "attached"
+open_near_click = true
+
+# ---------------------------------------------------------------------------
+# Bar widget: bell with the unread count. Click opens the panel, right click
+# pauses / resumes dunst.
+# ---------------------------------------------------------------------------
+
+[[widget]]
+id    = "widget"
+entry = "widget.luau"
+
+  [[widget.setting]]
+  key             = "glyph"
+  type            = "glyph"
+  label_key       = "settings.glyph.label"
+  default         = "bell"
+
+  [[widget.setting]]
+  key             = "show_count"
+  type            = "bool"
+  label_key       = "settings.show_count.label"
+  description_key = "settings.show_count.description"
+  default         = true
+
+  [[widget.setting]]
+  key             = "highlight_unread"
+  type            = "bool"
+  label_key       = "settings.highlight_unread.label"
+  description_key = "settings.highlight_unread.description"
+  default         = true

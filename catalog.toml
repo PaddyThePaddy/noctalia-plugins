@@ -26,3 +26,16 @@ description  = "Bar widget that stays hidden while you are active and shows a mo
 deprecated   = false
 plugin_api   = 43
 tags         = ["idle", "swayidle", "bar", "widget"]
+
+[[plugin]]
+id           = "paddy/dunst-history"
+name         = "Dunst History"
+version      = "1.0.0"
+author       = "paddy"
+license      = "MIT"
+icon         = "bell"
+description  = "Use dunst as the notification daemon and keep a history in Noctalia: a panel listing dunst's notification history (search, show again, copy, open link, remove, clear) and a bar widget with the unread count and do-not-disturb toggle."
+deprecated   = false
+plugin_api   = 43
+tags         = ["notifications", "dunst", "history", "panel", "widget"]
+dependencies = ["dunst", "busctl"]

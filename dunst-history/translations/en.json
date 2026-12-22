@@ -1,0 +1,16 @@
+{
+  "settings": {
+    "glyph": {
+      "label": "Glyph"
+    },
+    "show_count": {
+      "label": "Show unread count",
+      "description": "Number of notifications added to dunst's history since the panel was last opened."
+    },
+    "highlight_unread": {
+      "label": "Highlight unread",
+      "description": "Color the bell with the theme's primary color while there are unread notifications."
+    }
+  },
+  "title": "Dunst History"
+}
