@@ -1,6 +1,6 @@
 id           = "paddy/notification-rules"
 name         = "Notification Rules"
-version      = "1.1.0"
+version      = "1.1.1"
 plugin_api   = 43
 author       = "paddy"
 license      = "MIT"
