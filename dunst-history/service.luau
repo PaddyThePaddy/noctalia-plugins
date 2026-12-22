@@ -8,7 +8,7 @@
 --    them for the panel and the widget through noctalia.state:
 --      "entries"  history entries, newest first (lib/history.luau)
 --      "status"   { daemon = "dunst"|"other"|"none"|"unknown", server, paused,
---                   displayed, waiting, unseen, error, watch }
+--                   displayed, waiting, unseen, seenMark, error, watch }
 -- 3. Runs the panel's and widget's commands ("command" state, or IPC):
 --      refresh, seen, pop <id>, remove <id>, clear, pause, resume,
 --      toggle-pause, close-all, open-url <url>, use-dunst, debug
@@ -73,6 +73,9 @@ end
 
 local function publish()
   status.unseen = history.unseen(entries, seen, boot)
+  -- lets the panel keep showing what was unread when it opened, after the
+  -- "seen" it sends on opening has moved the mark
+  status.seenMark = history.seenMark(seen, boot)
   status.count = #entries
   noctalia.state.set("status", status)
   noctalia.state.set("entries", entries)

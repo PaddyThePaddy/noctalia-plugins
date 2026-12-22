@@ -118,7 +118,12 @@ function M.fromHistory(record, uptime, nowSec)
       table.insert(out, e)
     end
   end
+  -- by arrival time, not id: dunst reuses an unknown replaces_id as the id,
+  -- so an old Electron notification (id 1458) would sort above a new one (8)
   table.sort(out, function(a, b)
+    if a.stamp ~= b.stamp then
+      return a.stamp > b.stamp
+    end
     return a.id > b.id
   end)
   return out
@@ -175,17 +180,27 @@ function M.maxStamp(entries)
   return m
 end
 
--- Entries that arrived after the newest one the panel showed. `seen` is
--- { boot = boot id, stamp = dunst timestamp }; a mark from another boot (the
--- clock started over) counts as nothing seen.
-function M.unseen(entries, seen, boot)
-  local mark = 0
+-- The dunst timestamp of the newest notification the panel showed. `seen`
+-- is { boot = boot id, stamp = dunst timestamp }; a mark from another boot
+-- (the clock started over) counts as nothing seen.
+function M.seenMark(seen, boot)
   if type(seen) == "table" and (boot == nil or seen.boot == boot) then
-    mark = tonumber(seen.stamp) or 0
+    return tonumber(seen.stamp) or 0
   end
+  return 0
+end
+
+-- Whether the panel had not shown this entry yet, given a seenMark.
+function M.isUnseen(e, mark)
+  return (e.stamp or 0) > (mark or 0)
+end
+
+-- Entries that arrived after the newest one the panel showed.
+function M.unseen(entries, seen, boot)
+  local mark = M.seenMark(seen, boot)
   local n = 0
   for _, e in ipairs(entries or {}) do
-    if (e.stamp or 0) > mark then
+    if M.isUnseen(e, mark) then
       n = n + 1
     end
   end
@@ -266,6 +281,29 @@ function M.groupByDay(entries, now)
     table.insert(current.entries, e)
   end
   return groups
+end
+
+-- Hover tooltip of a notification card: the fields a dunstrc rule can match
+-- on, under dunst's own key names (desktop_entry is not in dunst's history),
+-- then the exact time (the card shows "5 min ago") and what a click does.
+function M.tooltipText(e, open)
+  local lines = {}
+  local function field(key, value, always)
+    if always or (value ~= nil and value ~= "") then
+      table.insert(lines, key .. " = " .. tostring(value or ""))
+    end
+  end
+  field("appname", e.appName, true)
+  field("msg_urgency", e.urgency or "normal", true)
+  field("category", e.category)
+  field("stack_tag", e.stackTag)
+  field("icon", e.icon)
+  if e.time ~= nil then
+    local day = tostring(tonumber(os.date("%d", e.time)))
+    table.insert(lines, "Received " .. os.date("%A ", e.time) .. day .. os.date(" %B %Y, %H:%M:%S", e.time))
+  end
+  table.insert(lines, open and "Click to collapse" or "Click to show again, copy or remove")
+  return table.concat(lines, "\n")
 end
 
 -- Text put on the clipboard by "Copy".

@@ -66,6 +66,20 @@ return function(t)
     t.eq(slack.time, 1797948425 - 3)
   end)
 
+  t.case("dunst-history: history is ordered by timestamp, not id", function()
+    local function raw(id, ts)
+      return { id = { type = "i", data = id }, timestamp = { type = "x", data = ts } }
+    end
+    -- Vesktop's reused id 1458 is older than notify-send's 8
+    local rec = { type = "aa{sv}", data = { { raw(7, 100), raw(8, 300), raw(1458, 200), raw(9, 300) } } }
+    local list = history.fromHistory(rec, 1000, 2000)
+    local ids = {}
+    for _, e in ipairs(list) do
+      table.insert(ids, e.id)
+    end
+    t.eq(table.concat(ids, ","), "9,8,1458,7", "newest first; ties fall back to id")
+  end)
+
   t.case("dunst-history: unread count follows timestamps, not ids", function()
     -- dunst reuses an unknown replaces_id as the id: Vesktop's 1458 is older
     -- than notify-send's 8
@@ -99,6 +113,19 @@ return function(t)
     t.eq(history.relativeText(now - 300, now), "5 min ago")
     t.eq(history.relativeText(now - 7200, now), "2 h ago")
     t.eq(history.copyText({ summary = "S", body = "" }), "S")
+  end)
+
+  t.case("dunst-history: card tooltip lists the rule fields, the exact time and the click hint", function()
+    local at = os.time({ year = 2026, month = 12, day = 3, hour = 9, min = 5, sec = 7 })
+    local e = { appName = "Slack", time = at, urgency = "critical", category = "im.received",
+      stackTag = "", icon = "/tmp/slack.png" }
+    t.eq(history.tooltipText(e, false),
+      "appname = Slack\nmsg_urgency = critical\ncategory = im.received\nicon = /tmp/slack.png\n"
+        .. "Received " .. os.date("%A", at) .. " 3 " .. os.date("%B", at) .. " 2026, 09:05:07\n"
+        .. "Click to show again, copy or remove")
+    t.eq(history.tooltipText({ appName = "", urgency = "normal", category = "", stackTag = "s1" }, true),
+      "appname = \nmsg_urgency = normal\nstack_tag = s1\nClick to collapse",
+      "appname and urgency always; empty fields and a missing time left out")
   end)
 
   t.case("dunst-history: the change feed is not piped through a buffering filter", function()
@@ -456,6 +483,74 @@ return function(t)
     button(h.tree, "Click again to clear the whole history").props.onClick()
     h.drain()
     t.eq(#h.runsOf("NotificationClearHistory"), 1)
+  end)
+
+  t.case("dunst-history panel: notification cards have a hover tooltip", function()
+    local h = newHost()
+    local ui, panel = uiMock(h)
+    local p = h.load("panel.luau", { ui = ui, panel = panel })
+    h.tick()
+    p.onOpen({})
+    h.drain()
+    local function cards()
+      return find(h.tree, function(n)
+        return n.kind == "column" and n.props.onClick ~= nil
+      end)
+    end
+    local list = cards()
+    t.truthy(#list > 0)
+    for _, c in ipairs(list) do
+      t.truthy(c.props.tooltip:find("^appname = "), c.props.tooltip)
+      t.truthy(c.props.tooltip:find("\nmsg_urgency = ", 1, true), c.props.tooltip)
+      t.truthy(c.props.tooltip:find("\nReceived ", 1, true), c.props.tooltip)
+      t.truthy(c.props.tooltip:find("Click to show again", 1, true), c.props.tooltip)
+    end
+    list[1].props.onClick()
+    t.truthy(cards()[1].props.tooltip:find("Click to collapse$"), "expanded card says how to collapse it")
+  end)
+
+  t.case("dunst-history panel: unread cards keep a primary border while the panel is open", function()
+    local h = newHost()
+    local ui, panel = uiMock(h)
+    local p = h.load("panel.luau", { ui = ui, panel = panel })
+    local function bordered()
+      local out = {}
+      for _, c in ipairs(find(h.tree, function(n)
+        return n.kind == "column" and n.props.onClick ~= nil
+      end)) do
+        local name = c.children[1].children[1].props.text
+        if c.props.border ~= nil then
+          t.eq(c.props.border, "primary")
+          t.eq(c.props.borderWidth, 2)
+          table.insert(out, name)
+        end
+      end
+      return table.concat(out, ",")
+    end
+    h.tick()
+    -- Slack (older) was seen before; Zen (newer) was not
+    h.service.onIpc("seen")
+    h.drain()
+    h.snapshot = FIXTURE:gsub('"id":{"type":"i","data":3},"timestamp":{"type":"x","data":92763390085}',
+      '"id":{"type":"i","data":3},"timestamp":{"type":"x","data":92770000000}')
+    h.service.onIpc("refresh")
+    h.tick()
+    t.eq(h.state.status.unseen, 1)
+
+    p.onOpen({})
+    h.drain()
+    t.eq(h.state.status.unseen, 0, "opening marks the history seen")
+    t.eq(bordered(), "Zen", "but the card that was unread keeps its border")
+    -- re-renders (search, expanding) keep it
+    find(h.tree, function(n)
+      return n.kind == "input"
+    end)[1].props.onChange("")
+    t.eq(bordered(), "Zen")
+
+    p.onClose()
+    p.onOpen({})
+    h.drain()
+    t.eq(bordered(), "", "seen on the next opening")
   end)
 
   t.case("dunst-history panel: banner when dunst is not the daemon", function()

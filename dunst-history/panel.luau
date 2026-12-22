@@ -16,6 +16,10 @@ local query = ""
 local expanded = {} -- id -> true
 local confirmClear = false
 local flash = nil -- { text, untilMs }
+-- the service's seen mark when the panel opened: cards newer than it keep
+-- their unread border while the panel stays open, even though opening
+-- marks everything seen
+local openMark = nil
 local counter = 0
 
 local URGENCY_COLORS = { low = "on_surface_variant", normal = "primary", critical = "error" }
@@ -79,6 +83,7 @@ end
 
 local function entryCard(e, nowSec)
   local open = expanded[e.id] == true
+  local unread = openMark ~= nil and history.isUnseen(e, openMark)
   local header = {
     ui.label({
       text = e.appName ~= "" and e.appName or "(no app name)",
@@ -169,7 +174,10 @@ local function entryCard(e, nowSec)
     padding = 10,
     radius = 10,
     fill = "surface_variant",
+    border = unread and "primary" or nil,
+    borderWidth = unread and 2 or nil,
     align = "stretch",
+    tooltip = history.tooltipText(e, open),
     onClick = function()
       expanded[e.id] = not open or nil
       render()
@@ -255,10 +263,20 @@ local function listItems(s)
   return items
 end
 
+-- Takes the seen mark once per opening, before markSeen moves it (the status
+-- may arrive after onOpen).
+local function captureMark()
+  local s = status()
+  if isOpen and openMark == nil and s.daemon == "dunst" and s.seenMark ~= nil then
+    openMark = s.seenMark
+  end
+end
+
 function render()
   if not isOpen then
     return
   end
+  captureMark()
   local s = status()
   local all = entries()
 
@@ -361,6 +379,7 @@ function render()
 end
 
 local function markSeen()
+  captureMark()
   local s = status()
   if isOpen and s.daemon == "dunst" and (s.unseen or 0) > 0 then
     send("seen")
@@ -377,6 +396,7 @@ end
 
 function onClose()
   isOpen = false
+  openMark = nil
   query = ""
   expanded = {}
   confirmClear = false

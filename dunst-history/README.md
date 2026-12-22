@@ -4,7 +4,12 @@ Use [dunst](https://dunst-project.org) as the notification daemon and still
 have a notification history in [Noctalia](https://noctalia.dev):
 
 - a **panel** with dunst's notification history, newest first and grouped by
-  day, plus a search box. Click a notification to show it again (dunst puts it
+  day, plus a search box. Notifications that arrived since you last opened
+  the panel have a border in the theme's primary color until you close it.
+  Hover a notification for the fields a dunstrc rule can match on (`appname`,
+  `msg_urgency`, `category`, `stack_tag`, `icon`) and the exact time it arrived.
+  dunst's history does not include `desktop_entry`.
+  Click a notification to show it again (dunst puts it
   back on screen), copy its text, open its link or remove it. The header
   pauses / resumes dunst (do not disturb) and clears the history.
 - a **bar widget**: a bell with the number of notifications added since you
