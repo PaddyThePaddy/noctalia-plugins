@@ -98,4 +98,11 @@ return function(t)
     local order = native.otherFilterOrder("[ 'b', 'nrules-01-x' ]", "[a]\n[b]\n[nrules-01-x]\n")
     t.eq(table.concat(order, "|"), "b|a")
   end)
+
+  t.case("native: user filters ordered ahead of ours", function()
+    t.eq(table.concat(native.userFiltersAhead("[ 'filter', 'nrules-02-vesktop', 'nrules-01-zen' ]"), "|"), "filter")
+    t.eq(#native.userFiltersAhead("[ 'nrules-01-zen', 'filter' ]"), 0)
+    t.eq(table.concat(native.userFiltersAhead("[ 'a', 'nrules-01-x', 'b', 'nrules-02-y', 'c' ]"), "|"), "a|b")
+    t.eq(#native.userFiltersAhead("[ 'a', 'b' ]"), 0, "none of ours yet")
+  end)
 end

@@ -374,6 +374,28 @@ function M.parseTableNames(text)
   return out
 end
 
+-- Returns the user's own filters that Noctalia runs ahead of at least one of
+-- ours, given the effective filter_order (config-get output). Native filters
+-- are first-match-wins, so these decide toast / sound / history first where
+-- they match the same notifications. Happens when settings.toml (written by
+-- Noctalia's Settings window) has its own filter_order: it overrides the order
+-- in our file, and Noctalia appends our filters after the listed ones.
+function M.userFiltersAhead(orderText)
+  local ahead = {}
+  local pendingNames = {}
+  for _, name in ipairs(M.parseStringArray(orderText)) do
+    if string.sub(name, 1, #M.PREFIX) == M.PREFIX then
+      for _, other in ipairs(pendingNames) do
+        table.insert(ahead, other)
+      end
+      pendingNames = {}
+    else
+      table.insert(pendingNames, name)
+    end
+  end
+  return ahead
+end
+
 -- Merges the user's filter order with any filter names missing from it,
 -- dropping our own generated names.
 function M.otherFilterOrder(orderText, tableText)

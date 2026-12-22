@@ -811,6 +811,19 @@ return function(t)
     t.truthy(host.state.status.native.warning:find(tmp .. "/state/noctalia/settings.toml", 1, true))
   end)
 
+  t.case("service: warns when the user's filters run ahead of ours", function()
+    sh("rm -f " .. q(tmp .. "/state/noctalia/settings.toml"))
+    host.filterOrder = "[ 'my-own', 'nrules-01-10-slack', 'nrules-02-20-spotify' ]\n"
+    service.onIpc("resync", "")
+    host.drain()
+    local w = host.state.status.native.warning
+    t.truthy(w ~= nil and w:find("'my-own'", 1, true), tostring(w))
+    host.filterOrder = nil
+    service.onIpc("resync", "")
+    host.drain()
+    t.eq(host.state.status.native.warning, nil)
+  end)
+
   t.case("service: disabling the plugin removes the native file", function()
     t.truthy(host.noctalia.readFile(nativeFile))
     service.onExit(0, "disable")

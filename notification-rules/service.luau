@@ -843,10 +843,24 @@ local function syncNative()
       end
     end
     local count = #nativePlan.filters
+    local warnings = {}
+    local copies = checkSettingsCopies()
+    if copies ~= nil then
+      table.insert(warnings, copies)
+    end
+    local ahead = native.userFiltersAhead(orderText)
+    if #ahead > 0 then
+      table.insert(warnings, "Noctalia runs your own filter" .. (#ahead == 1 and " '" or "s '")
+        .. table.concat(ahead, "', '") .. "' before this plugin's: where "
+        .. (#ahead == 1 and "it matches" or "they match") .. " the same notifications, "
+        .. (#ahead == 1 and "it decides" or "they decide") .. " popup, sound and history instead of the rules. "
+        .. "The filter_order line in " .. stateSettingsFile() .. " (saved by Noctalia's Settings window) "
+        .. "overrides the plugin's order: delete that line, or remove the overlapping filter in Settings.")
+    end
     nativeStatus = {
       state = "ok",
       message = tostring(count) .. (count == 1 and " native filter" or " native filters") .. " active",
-      warning = checkSettingsCopies(),
+      warning = #warnings > 0 and table.concat(warnings, "\n") or nil,
     }
     publishStatus()
   end
