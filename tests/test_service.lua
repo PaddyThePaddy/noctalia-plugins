@@ -466,11 +466,37 @@ return function(t)
 
   t.case("service: updates skip the sound by default", function()
     host.clock = host.clock + 5000
+    host.stream(replyLine(":1.77", 49, 12)) -- the server handed out id 12
     local before = #host.played
     host.stream(notifyLine({ app = "Slack", summary = "mention edit", replaces = 12, cookie = 50 }))
     host.drain()
     t.eq(#host.played, before)
     t.eq(host.state.history[1].sound.status, "skipped")
+    t.eq(host.state.history[1].isUpdate, true)
+  end)
+
+  t.case("service: a replaces_id the server never issued is not an update", function()
+    -- Electron apps (Vesktop) send their own counter as replaces_id.
+    host.clock = host.clock + 5000
+    local before = #host.played
+    host.stream(notifyLine({ app = "Slack", summary = "mention one", replaces = 1396, cookie = 51 }))
+    host.drain()
+    t.eq(host.state.history[1].isUpdate, false)
+    t.eq(#host.played, before + 1)
+  end)
+
+  t.case("service: replacing a closed notification is not an update", function()
+    host.clock = host.clock + 5000
+    host.stream(replyLine(":1.77", 52, 77))
+    host.stream(json.encode({
+      type = "signal", member = "NotificationClosed", interface = "org.freedesktop.Notifications",
+      payload = { type = "uu", data = { 77, 2 } },
+    }))
+    local before = #host.played
+    host.stream(notifyLine({ app = "Slack", summary = "mention two", replaces = 77, cookie = 53 }))
+    host.drain()
+    t.eq(host.state.history[1].isUpdate, false)
+    t.eq(#host.played, before + 1)
   end)
 
   t.case("service: large and odd payloads", function()

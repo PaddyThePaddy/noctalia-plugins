@@ -653,17 +653,53 @@ local function handleNotification(n, opts)
   return entry
 end
 
+-- Ids the notification server handed out (Notify replies) for notifications
+-- that are still open. Only a replaces_id found here is a real update: some
+-- apps (Electron ones such as Vesktop) send their own counter as replaces_id,
+-- which the server ignores, so `replaces_id ~= 0` alone is not enough.
+local LIVE_ID_LIMIT = 512
+local liveIds = {} -- id -> true
+local liveOrder = {} -- ids, oldest first
+
+local function rememberLiveId(id)
+  if liveIds[id] then
+    return
+  end
+  liveIds[id] = true
+  table.insert(liveOrder, id)
+  while #liveOrder > LIVE_ID_LIMIT do
+    liveIds[table.remove(liveOrder, 1)] = nil
+  end
+end
+
+local function forgetLiveId(id)
+  if not liveIds[id] then
+    return
+  end
+  liveIds[id] = nil
+  for i, v in ipairs(liveOrder) do
+    if v == id then
+      table.remove(liveOrder, i)
+      break
+    end
+  end
+end
+
 local function handleReply(record)
+  local id = nil
+  -- The only method of org.freedesktop.Notifications returning a single u32 is Notify.
+  if type(record.payload) == "table" and record.payload.type == "u" and type(record.payload.data) == "table" then
+    id = tonumber(record.payload.data[1])
+  end
+  if id ~= nil then
+    rememberLiveId(id)
+  end
   local key = tostring(record.destination) .. ":" .. tostring(record.reply_cookie)
   local p = pending[key]
   if p == nil then
     return
   end
   pending[key] = nil
-  local id = nil
-  if type(record.payload) == "table" and record.payload.type == "u" and type(record.payload.data) == "table" then
-    id = tonumber(record.payload.data[1])
-  end
   runScripts(p.entry, p.n, p.plan, id)
 end
 
@@ -692,6 +728,7 @@ local function onMonitorLine(line)
   if t == "method_call" then
     local n = notification.fromBusctl(record)
     if n ~= nil then
+      n.isUpdate = n.replacesId ~= 0 and liveIds[n.replacesId] == true
       local ok, err = pcall(handleNotification, n)
       if not ok then
         noctalia.log("notification-rules: error while handling a notification: " .. tostring(err))
@@ -699,6 +736,12 @@ local function onMonitorLine(line)
     end
   elseif t == "method_return" then
     handleReply(record)
+  elseif t == "signal" and record.member == "NotificationClosed" then
+    local data = type(record.payload) == "table" and record.payload.data or nil
+    local id = type(data) == "table" and tonumber(data[1]) or nil
+    if id ~= nil then
+      forgetLiveId(id)
+    end
   elseif t == "monitor_started" then
     monitorStatus.state = "listening"
     monitorStatus.message = ""
