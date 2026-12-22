@@ -27,7 +27,14 @@ return function(t)
   end
 
   t.case("catalog: one row per plugin", function()
-    t.eq(#rows, 2)
+    local dirs = 0
+    local ls = assert(io.popen("ls -d " .. root .. "/*/plugin.toml 2>/dev/null"))
+    for _ in ls:lines() do
+      dirs = dirs + 1
+    end
+    ls:close()
+    t.truthy(dirs > 0, "plugin folders found")
+    t.eq(#rows, dirs, "every folder with a plugin.toml has a catalog row")
   end)
 
   for _, row in ipairs(rows) do
