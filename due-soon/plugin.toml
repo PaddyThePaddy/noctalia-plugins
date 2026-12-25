@@ -1,0 +1,91 @@
+id           = "paddy/due-soon"
+name         = "Due Soon"
+version      = "1.0.0"
+plugin_api   = 43
+author       = "paddy"
+license      = "MIT"
+icon         = "calendar-due"
+description  = "Bar widget for what is coming up: calendar events and todo.txt tasks with a due: date. Hidden while nothing is due within your window; otherwise shows the most urgent item, and a click lists everything due soon or overdue."
+tags         = ["calendar", "todo.txt", "tasks", "bar", "widget", "panel"]
+
+# ---------------------------------------------------------------------------
+# Plugin-level settings (Settings -> Plugins -> Due Soon), shared by the
+# widget and the panel. Bar appearance is per widget, below.
+# ---------------------------------------------------------------------------
+
+[[setting]]
+key             = "todo_path"
+type            = "file"
+label_key       = "settings.todo_path.label"
+description_key = "settings.todo_path.description"
+default         = "~/todo.txt"
+extensions      = ["txt"]
+
+[[setting]]
+key             = "days_before"
+type            = "int"
+label_key       = "settings.days_before.label"
+description_key = "settings.days_before.description"
+default         = 3
+min             = 0
+max             = 365
+
+[[setting]]
+key             = "include_calendar"
+type            = "bool"
+label_key       = "settings.include_calendar.label"
+description_key = "settings.include_calendar.description"
+default         = true
+
+# ---------------------------------------------------------------------------
+# Panel: everything due soon or overdue
+#   noctalia msg panel-toggle paddy/due-soon:due
+# ---------------------------------------------------------------------------
+
+[[panel]]
+id              = "due"
+entry           = "panel.luau"
+width           = 420
+height          = 560
+placement       = "attached"
+open_near_click = true
+
+# ---------------------------------------------------------------------------
+# Bar widget: hidden while nothing is due within the window, otherwise the
+# most urgent item. Click opens the panel.
+# ---------------------------------------------------------------------------
+
+[[widget]]
+id    = "widget"
+entry = "widget.luau"
+
+  [[widget.setting]]
+  key             = "show_glyph"
+  type            = "bool"
+  label_key       = "settings.show_glyph.label"
+  description_key = "settings.show_glyph.description"
+  default         = true
+
+  [[widget.setting]]
+  key             = "glyph"
+  type            = "glyph"
+  label_key       = "settings.glyph.label"
+  description_key = "settings.glyph.description"
+  default         = "calendar-due"
+
+  [[widget.setting]]
+  key             = "show_text"
+  type            = "bool"
+  label_key       = "settings.show_text.label"
+  description_key = "settings.show_text.description"
+  default         = true
+
+  [[widget.setting]]
+  key             = "max_length"
+  type            = "int"
+  label_key       = "settings.max_length.label"
+  description_key = "settings.max_length.description"
+  default         = 32
+  min             = 0
+  max             = 200
+  advanced        = true

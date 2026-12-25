@@ -1,0 +1,33 @@
+{
+  "settings": {
+    "todo_path": {
+      "label": "todo.txt file",
+      "description": "Unfinished tasks (lines not starting with \"x \") that have a due date, written due:2026-12-25 or due: 2026-12-25. Leave empty to show calendar events only."
+    },
+    "days_before": {
+      "label": "Days ahead",
+      "description": "Show tasks and events this many days before they are due or start. 0 shows only today. Overdue tasks always show."
+    },
+    "include_calendar": {
+      "label": "Include calendar events",
+      "description": "Events from the calendar accounts in Settings → Calendar: running now or starting within the days ahead."
+    },
+    "show_glyph": {
+      "label": "Show glyph",
+      "description": "Show the icon below on the bar next to the most urgent item."
+    },
+    "glyph": {
+      "label": "Glyph",
+      "description": "Icon shown when Show glyph is on. It turns red when something is overdue and takes the primary color when something is due today."
+    },
+    "show_text": {
+      "label": "Show most urgent item",
+      "description": "Show the title and due time of the most urgent item on the bar. Off shows only the glyph."
+    },
+    "max_length": {
+      "label": "Maximum title length",
+      "description": "Longer titles are cut on the bar (characters, 0 = no limit)."
+    }
+  },
+  "title": "Due Soon"
+}

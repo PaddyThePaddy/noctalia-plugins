@@ -39,3 +39,15 @@ deprecated   = false
 plugin_api   = 43
 tags         = ["notifications", "dunst", "history", "panel", "widget"]
 dependencies = ["dunst", "busctl"]
+
+[[plugin]]
+id           = "paddy/due-soon"
+name         = "Due Soon"
+version      = "1.0.0"
+author       = "paddy"
+license      = "MIT"
+icon         = "calendar-due"
+description  = "Bar widget for what is coming up: calendar events and todo.txt tasks with a due: date. Hidden while nothing is due within your window; otherwise shows the most urgent item, and a click lists everything due soon or overdue."
+deprecated   = false
+plugin_api   = 43
+tags         = ["calendar", "todo.txt", "tasks", "bar", "widget", "panel"]

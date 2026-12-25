@@ -76,7 +76,7 @@ function t.falsy(v, msg)
   end
 end
 
-local files = { "test_regex", "test_rules", "test_editor", "test_notification", "test_native", "test_script", "test_service", "test_idle_indicator", "test_dunst_history", "test_catalog" }
+local files = { "test_regex", "test_rules", "test_editor", "test_notification", "test_native", "test_script", "test_service", "test_idle_indicator", "test_dunst_history", "test_due_soon", "test_catalog" }
 for _, f in ipairs(files) do
   local path = root .. "/tests/" .. f .. ".lua"
   local chunk, err = loadfile(path)
