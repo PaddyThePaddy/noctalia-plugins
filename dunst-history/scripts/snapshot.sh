@@ -8,6 +8,8 @@
 #   server <json>           GetServerInformation (name, vendor, version, spec)
 #   history <json>          dunst's NotificationListHistory
 #   prop <name> <json>      paused, displayedLength, waitingLength
+#   owner <json>            the daemon's unique bus name (GetNameOwner): it
+#                           changes when dunst restarts and its ids start over
 #
 # --auto-start=no: never D-Bus-activate a daemon just to look at it. Missing
 # lines mean "not available" (no daemon, or a daemon that is not dunst).
@@ -28,6 +30,7 @@ case "$server" in
 esac
 
 history=$($B call $DEST org.dunstproject.cmd0 NotificationListHistory 2>/dev/null) && echo "history $history"
+owner=$($B call org.freedesktop.DBus /org/freedesktop/DBus org.freedesktop.DBus GetNameOwner s org.freedesktop.Notifications 2>/dev/null) && echo "owner $owner"
 for p in paused displayedLength waitingLength; do
   v=$($B get-property $DEST org.dunstproject.cmd0 "$p" 2>/dev/null) && echo "prop $p $v"
 done

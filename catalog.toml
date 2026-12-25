@@ -30,7 +30,7 @@ tags         = ["idle", "swayidle", "bar", "widget"]
 [[plugin]]
 id           = "paddy/dunst-history"
 name         = "Dunst History"
-version      = "1.0.0"
+version      = "1.1.0"
 author       = "paddy"
 license      = "MIT"
 icon         = "bell"
@@ -38,7 +38,7 @@ description  = "Use dunst as the notification daemon and keep a history in Nocta
 deprecated   = false
 plugin_api   = 43
 tags         = ["notifications", "dunst", "history", "panel", "widget"]
-dependencies = ["dunst", "busctl"]
+dependencies = ["dunst", "busctl", "awk"]
 
 [[plugin]]
 id           = "paddy/due-soon"

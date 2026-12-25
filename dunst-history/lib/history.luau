@@ -147,6 +147,11 @@ function M.parseSnapshot(text, decode)
       snap.boot = rest
     elseif tag == "now" then
       snap.now = tonumber(rest)
+    elseif tag == "owner" then
+      local r = decode(rest)
+      if type(r) == "table" and type(r.data) == "table" and type(r.data[1]) == "string" then
+        snap.owner = r.data[1]
+      end
     elseif tag == "prop" then
       local name, json = string.match(rest, "^(%S+)%s(.*)$")
       if name ~= nil then

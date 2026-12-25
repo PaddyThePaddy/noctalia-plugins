@@ -1,13 +1,13 @@
 id           = "paddy/dunst-history"
 name         = "Dunst History"
-version      = "1.0.0"
+version      = "1.1.0"
 plugin_api   = 43
 author       = "paddy"
 license      = "MIT"
 icon         = "bell"
 description  = "Use dunst as the notification daemon and keep a history in Noctalia: a panel listing dunst's notification history (search, show again, copy, open link, remove, clear) and a bar widget with the unread count and do-not-disturb toggle."
 tags         = ["notifications", "dunst", "history", "panel", "widget"]
-dependencies = ["dunst", "busctl"]
+dependencies = ["dunst", "busctl", "awk"]
 
 # ---------------------------------------------------------------------------
 # Service: follows dunst on the session bus and publishes its history

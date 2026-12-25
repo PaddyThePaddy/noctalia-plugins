@@ -81,6 +81,21 @@ end
 -- ---------------------------------------------------------------------------
 -- Notification card
 
+local THUMB = 40
+
+-- The notification's own image (kept by the service, or dunst's icon file),
+-- else its app's icon, else a bell.
+local function thumbnail(e)
+  if e.image ~= nil and e.image ~= "" then
+    return ui.image({ path = e.image, width = THUMB, height = THUMB, radius = 8, fit = "cover" })
+  elseif e.appIcon ~= nil and e.appIcon ~= "" then
+    return ui.image({ path = e.appIcon, width = THUMB, height = THUMB, fit = "contain" })
+  end
+  return ui.column({ width = THUMB, height = THUMB, radius = 8, fill = "surface", align = "center", justify = "center" }, {
+    ui.glyph({ name = "bell", size = 20, color = "on_surface_variant" }),
+  })
+end
+
 local function entryCard(e, nowSec)
   local open = expanded[e.id] == true
   local unread = openMark ~= nil and history.isUnseen(e, openMark)
@@ -169,20 +184,23 @@ local function entryCard(e, nowSec)
     table.insert(children, ui.row({ gap = 6, align = "center" }, buttons))
   end
 
-  return ui.column({
-    gap = 4,
+  return ui.row({
+    gap = 10,
     padding = 10,
     radius = 10,
     fill = "surface_variant",
     border = unread and "primary" or nil,
     borderWidth = unread and 2 or nil,
-    align = "stretch",
+    align = "start",
     tooltip = history.tooltipText(e, open),
     onClick = function()
       expanded[e.id] = not open or nil
       render()
     end,
-  }, children)
+  }, {
+    thumbnail(e),
+    ui.column({ gap = 4, flexGrow = 1, align = "stretch" }, children),
+  })
 end
 
 -- ---------------------------------------------------------------------------

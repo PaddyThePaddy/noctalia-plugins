@@ -12,6 +12,9 @@ have a notification history in [Noctalia](https://noctalia.dev):
   Click a notification to show it again (dunst puts it
   back on screen), copy its text, open its link or remove it. The header
   pauses / resumes dunst (do not disturb) and clears the history.
+  Each notification shows its own image (an avatar, a cover, a screenshot)
+  when it had one, otherwise its app's icon. See
+  [Notification images](#notification-images).
 - a **bar widget**: a bell with the number of notifications added since you
   last opened the panel. The bell turns the theme's primary color while there
   are unread notifications (**Highlight unread**, on by default). It shows a
@@ -26,7 +29,7 @@ shows dunst's history in its own panel instead.
 ## Requirements
 
 - dunst 1.9 or newer (tested with 1.13)
-- `busctl` (part of systemd)
+- `busctl` (part of systemd) and `awk`
 - Noctalia with plugin API 43 or newer
 
 ## Setup
@@ -81,6 +84,39 @@ restarts.
 
 If the change feed can't run, the service refreshes every 15 s instead, and
 the panel says so.
+
+## Notification images
+
+dunst's history doesn't keep images. A notification's image arrives either
+as raw pixels (the `image-data` hint, used by Zen, Telegram, vesktop and most
+Electron apps) or as a file. dunst keeps no copy of the pixels, and many
+files are temporary: Chromium deletes its file when the notification closes.
+So the plugin saves each image itself as the notification arrives:
+
+- `scripts/capture.sh` runs a second `busctl monitor`. It copies every
+  `Notify` call sent to the daemon, and the daemon's reply, which carries the
+  id dunst gave the notification. Like the change feed, it only sees copies.
+  It never delays a notification and never starts a daemon.
+- The service pairs each call with its reply and saves the image under that
+  id in the plugin data folder (`images/`):
+  - **Pixels** are scaled down to at most 128 px and written as PNG. The
+    conversion runs in small slices across updates, because Noctalia stops a
+    script callback after about 20 ms. A 1024 px image takes a few seconds.
+  - **Files** are copied right away.
+  - The image is picked in the order dunst uses: `image-data`, then
+    `image-path`, then `app_icon`, then the old `icon_data`.
+- An image can be a JSON line of several megabytes, and Noctalia drops very
+  long lines. `capture.sh` writes such lines to `spool/` in the data folder
+  and passes only the file name. The service reads that file, then deletes
+  it.
+- The panel shows the saved image. Without one, it shows dunst's `icon_path`
+  while that file exists, then the app's icon (`noctalia.appIconPath` of the
+  app name), then a bell.
+- Saved images are deleted when dunst restarts (its ids start over), and 24
+  hours after their notification left the history. At most 200 are kept.
+
+Notifications that arrived while the plugin wasn't running have no saved
+image and show their app's icon.
 
 ## Commands
 

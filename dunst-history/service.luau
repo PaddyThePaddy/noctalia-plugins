@@ -9,12 +9,21 @@
 --      "entries"  history entries, newest first (lib/history.luau)
 --      "status"   { daemon = "dunst"|"other"|"none"|"unknown", server, paused,
 --                   displayed, waiting, unseen, seenMark, error, watch }
--- 3. Runs the panel's and widget's commands ("command" state, or IPC):
+--    Each entry also gets `image` (the notification's own image, when one
+--    was kept) and `appIcon` (the app's icon from its desktop entry).
+-- 3. Keeps notification images (scripts/capture.sh): dunst's history has
+--    none for images sent as pixels, and image files are often temporary.
+--    Each Notify call is paired with the daemon's reply (the id it gave it)
+--    and its image is saved as <data dir>/images/<id>-<ms>.png (or a copy
+--    of the file), dropped when dunst restarts or the entry is long gone.
+-- 4. Runs the panel's and widget's commands ("command" state, or IPC):
 --      refresh, seen, pop <id>, remove <id>, clear, pause, resume,
 --      toggle-pause, close-all, open-url <url>, use-dunst, debug
 --   noctalia msg plugin paddy/dunst-history:service all <command> [payload]
 
 local history = require("./lib/history.luau")
+local capture = require("./lib/capture.luau")
+local png = require("./lib/png.luau")
 
 local DEBOUNCE_MS = 150
 local POLL_MS = 15 * 1000 -- only while the change feed is down
@@ -29,6 +38,11 @@ local inFlight = false
 local againAfter = false -- a change arrived while a refresh was running
 local lastRefresh = 0
 local lastCommandNonce = nil
+local owner = nil -- "<boot>/<daemon's bus name>" from the last snapshot
+local images = {} -- tostring(id) -> { file, owner, at }: kept images
+local pending = {} -- "<caller>#<serial>" -> { image, at }: Notify calls awaiting their id
+local appIcons = {} -- app name -> icon path, or false
+local imageSeq = 0
 
 local function now()
   return noctalia.nowMs()
@@ -69,9 +83,299 @@ local function savePersisted()
 end
 
 -- ---------------------------------------------------------------------------
+-- Kept images
+
+local function imageDir()
+  local dir = noctalia.pluginDataDir()
+  return dir ~= nil and (dir .. "/images") or nil
+end
+
+-- where capture.sh writes Notify lines too long for runStream
+local function spoolDir()
+  local dir = noctalia.pluginDataDir()
+  return dir ~= nil and (dir .. "/spool") or nil
+end
+
+local function clearSpool()
+  local dir = spoolDir()
+  local names = dir ~= nil and noctalia.listDir(dir) or nil
+  for _, name in ipairs(type(names) == "table" and names or {}) do
+    noctalia.removeFile(dir .. "/" .. name)
+  end
+end
+
+local function saveImageIndex()
+  local dir = imageDir()
+  if dir ~= nil then
+    noctalia.mkdirAll(dir)
+    noctalia.writeFile(dir .. "/index.json", noctalia.json.encode(images))
+  end
+end
+
+local function loadImageIndex()
+  local dir = imageDir()
+  local raw = dir ~= nil and noctalia.readFile(dir .. "/index.json") or nil
+  local data = raw ~= nil and noctalia.json.decode(raw) or nil
+  images = {}
+  if type(data) == "table" then
+    for key, rec in pairs(data) do
+      if type(rec) == "table" and type(rec.file) == "string" and noctalia.fileExists(rec.file) then
+        images[tostring(key)] = rec
+      end
+    end
+  end
+  -- files no index entry points at (a crash between writing and indexing)
+  local names = dir ~= nil and noctalia.listDir(dir) or nil
+  if type(names) == "table" then
+    local used = {}
+    for _, rec in pairs(images) do
+      used[rec.file] = true
+    end
+    for _, name in ipairs(names) do
+      local path = dir .. "/" .. name
+      if name ~= "index.json" and not used[path] then
+        noctalia.removeFile(path)
+      end
+    end
+  end
+end
+
+local function dropImage(key)
+  local rec = images[key]
+  if rec ~= nil then
+    images[key] = nil
+    noctalia.removeFile(rec.file)
+  end
+end
+
+local function appIcon(name)
+  if name == nil or name == "" then
+    return nil
+  end
+  local cached = appIcons[name]
+  if cached == nil then
+    cached = noctalia.appIconPath(name) or noctalia.appIconPath(string.lower(name)) or false
+    appIcons[name] = cached
+  end
+  return cached or nil
+end
+
+-- Adds `image` and `appIcon` to the entries: the kept image of this id
+-- from this dunst, else the history's icon_path while that file exists.
+local function decorate()
+  for _, e in ipairs(entries) do
+    local rec = images[tostring(e.id)]
+    if rec ~= nil and rec.owner == owner then
+      e.image = rec.file
+    elseif e.icon ~= "" and noctalia.fileExists(e.icon) then
+      e.image = e.icon
+    else
+      e.image = nil
+    end
+    e.appIcon = appIcon(e.appName)
+  end
+end
+
+local function pruneImages()
+  if owner == nil then
+    return
+  end
+  local ids = {}
+  for _, e in ipairs(entries) do
+    ids[e.id] = true
+  end
+  local drop = capture.stale(images, owner, ids, os.time())
+  for _, key in ipairs(drop) do
+    dropImage(key)
+  end
+  if #drop > 0 then
+    saveImageIndex()
+  end
+end
+
+local publish
+
+-- Images being converted, oldest first: { key, token, job, file, done }.
+local jobs = {}
+local current = {} -- key -> token of the newest capture of that id
+local JOB_SLICE_S = 0.006 -- per update(); Noctalia stops a callback at ~20 ms
+local IDLE_INTERVAL_MS, BUSY_INTERVAL_MS = 250, 30
+
+local function setBusy(busy)
+  noctalia.setUpdateInterval(busy and BUSY_INTERVAL_MS or IDLE_INTERVAL_MS)
+end
+
+-- A Notify call got its id: keep its image (or forget an older one of the
+-- same id, which this notification replaces).
+local function keepImage(id, busName, image)
+  local key = tostring(id)
+  local recOwner = tostring(boot or "") .. "/" .. tostring(busName or "")
+  imageSeq += 1
+  local token = imageSeq
+  current[key] = token
+  dropImage(key)
+  local dir = imageDir()
+  if image == nil or dir == nil then
+    saveImageIndex()
+    return
+  end
+  noctalia.mkdirAll(dir)
+  local stem = dir .. "/" .. key .. "-" .. string.format("%.0f", now()) .. "-" .. tostring(token)
+  local function done(file)
+    if current[key] ~= token then
+      -- replaced meanwhile by a newer notification with this id
+      noctalia.removeFile(file)
+      return
+    end
+    current[key] = nil
+    images[key] = { file = file, owner = recOwner, at = os.time() }
+    saveImageIndex()
+    decorate()
+    publish()
+  end
+  if image.kind == "data" then
+    local job, err = png.newJob(image.data, image.text, noctalia.json.decode)
+    if job == nil then
+      noctalia.log("dunst-history: notification " .. key .. ": image not kept (" .. tostring(err) .. ")")
+      saveImageIndex()
+      return
+    end
+    table.insert(jobs, { key = key, token = token, job = job, file = stem .. ".png", done = done })
+    setBusy(true)
+  else
+    -- copied now: the sender may delete it when the notification closes
+    local file = stem .. "." .. capture.extension(image.path)
+    noctalia.runAsync({ "cp", "--", image.path, file }, function(res)
+      if res.exitCode == 0 then
+        done(file)
+      end
+    end, 5000)
+  end
+end
+
+-- Converts images for about JOB_SLICE_S, then leaves the rest for the next
+-- update().
+local function runJobs()
+  local stop = os.clock() + JOB_SLICE_S
+  while #jobs > 0 and os.clock() < stop do
+    local j = jobs[1]
+    if current[j.key] ~= j.token then
+      table.remove(jobs, 1) -- replaced: not worth finishing
+    else
+      local result, err = j.job:step(math.max(0.001, stop - os.clock()))
+      if result ~= nil then
+        table.remove(jobs, 1)
+        if result == false then
+          current[j.key] = nil
+          noctalia.log("dunst-history: notification " .. j.key .. ": image not kept (" .. tostring(err) .. ")")
+        else
+          local ok, werr = noctalia.writeFile(j.file, result)
+          if ok then
+            j.done(j.file)
+          else
+            noctalia.log("dunst-history: could not write " .. j.file .. ": " .. tostring(werr))
+          end
+        end
+      end
+    end
+  end
+  if #jobs == 0 then
+    setBusy(false)
+  end
+end
+
+local function onCaptureRecord(line)
+  if not capture.wanted(line) then
+    return
+  end
+  local stripped, texts = capture.stripBytes(line)
+  local rec = capture.parseRecord(noctalia.json.decode(stripped))
+  if rec == nil then
+    return
+  end
+  if rec.kind == "call" then
+    local image = rec.image
+    if image ~= nil and image.kind == "data" then
+      local ref = capture.bytesRef(image.data[7])
+      image.text = ref ~= nil and texts[ref] or nil
+    end
+    pending[rec.key] = { image = image, at = now() }
+  else
+    local call = pending[rec.key]
+    if call ~= nil then
+      pending[rec.key] = nil
+      keepImage(rec.id, rec.owner, call.image)
+    end
+  end
+end
+
+local function onCaptureLine(line)
+  if line == "" then
+    return
+  end
+  -- capture.sh's own lines (busctl's start with {"type":"method_)
+  if #line < 1024 and string.sub(line, 1, 17) == '{"type":"capture_' then
+    local record = noctalia.json.decode(line)
+    if type(record) == "table" then
+      if record.type == "capture_file" then
+        -- only files capture.sh wrote into our spool folder
+        local dir = spoolDir()
+        local path = tostring(record.path or "")
+        if dir ~= nil and string.sub(path, 1, #dir + 1) == dir .. "/" and not string.find(path, "/../", 1, true) then
+          local content = noctalia.readFile(path)
+          noctalia.removeFile(path)
+          if content ~= nil then
+            -- trailing newline, without a pattern: gsub would scan the
+            -- whole (megabyte) line and cost most of the callback's budget
+            local last = #content
+            while last > 0 and string.byte(content, last) == 10 do
+              last = last - 1
+            end
+            onCaptureRecord(string.sub(content, 1, last))
+          end
+        end
+      elseif record.type == "capture_started" then
+        status.capture = "listening"
+      elseif record.type == "capture_stopped" then
+        status.capture = "reconnecting"
+      elseif record.type == "capture_error" then
+        status.capture = "error"
+        noctalia.log("dunst-history: " .. tostring(record.error))
+      end
+    end
+    return
+  end
+  onCaptureRecord(line)
+end
+
+local function startCapture()
+  local dir = noctalia.pluginDir()
+  local spool = spoolDir()
+  if dir == nil or spool == nil then
+    status.capture = "error"
+    return
+  end
+  clearSpool()
+  noctalia.mkdirAll(spool)
+  local cmd = "exec /bin/sh " .. shellQuote(dir .. "/scripts/capture.sh") .. " " .. shellQuote(spool)
+  if not noctalia.runStream(cmd, onCaptureLine) then
+    status.capture = "error"
+  end
+end
+
+local function expirePending()
+  local t = now()
+  for key, call in pairs(pending) do
+    if t - call.at > capture.PENDING_MS then
+      pending[key] = nil
+    end
+  end
+end
+
+-- ---------------------------------------------------------------------------
 -- Publishing
 
-local function publish()
+function publish()
   status.unseen = history.unseen(entries, seen, boot)
   -- lets the panel keep showing what was unread when it opened, after the
   -- "seen" it sends on opening has moved the mark
@@ -97,6 +401,7 @@ local function applySnapshot(text)
   status = {
     watch = previous.watch,
     watchError = previous.watchError,
+    capture = previous.capture,
     switching = previous.switching,
   }
   if snap.server == nil then
@@ -108,10 +413,13 @@ local function applySnapshot(text)
     entries = {}
   else
     boot = snap.boot ~= "" and snap.boot or nil
+    owner = snap.owner ~= nil and (tostring(boot or "") .. "/" .. snap.owner) or nil
     status.daemon = "dunst"
     status.server = "dunst " .. snap.server.version
     if snap.history ~= nil then
       entries = history.fromHistory(snap.history, snap.uptime, snap.now or os.time())
+      pruneImages()
+      decorate()
     else
       status.error = "could not read dunst's history"
     end
@@ -314,6 +622,10 @@ end
 
 function update()
   local t = now()
+  expirePending()
+  if #jobs > 0 then
+    runJobs()
+  end
   if refreshAt ~= nil and t >= refreshAt then
     refreshAt = nil
     refresh()
@@ -323,8 +635,10 @@ function update()
 end
 
 loadPersisted()
+loadImageIndex()
 noctalia.state.watch("command", onCommand)
 publish()
 startWatch()
+startCapture()
 scheduleRefresh(0)
-noctalia.setUpdateInterval(250)
+noctalia.setUpdateInterval(IDLE_INTERVAL_MS)
