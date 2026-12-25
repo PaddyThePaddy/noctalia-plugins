@@ -16,9 +16,13 @@ local M = {}
 
 -- How long a Notify call waits for its reply before it is forgotten.
 M.PENDING_MS = 10 * 1000
--- A saved image whose id is not in the history is kept this long: the
--- notification may still be on screen (or waiting), not in the history yet.
-M.KEEP_UNLISTED_S = 24 * 3600
+-- dunst adds a closed notification to its history right around the time it
+-- signals NotificationClosed: an image is only dropped this long after the
+-- signal, so a snapshot read in between does not drop it early.
+M.CLOSED_GRACE_S = 3
+-- A just-kept image may belong to a notification dunst has not counted as
+-- displayed yet; "nothing on screen" only counts for older images.
+M.NEW_GRACE_S = 10
 -- Most images kept, oldest dropped first.
 M.MAX_IMAGES = 200
 
@@ -173,24 +177,41 @@ function M.extension(path)
   return string.lower(ext)
 end
 
--- Saved images to delete, given the index ({ [id] = { file, owner, at } },
--- keys as strings), the daemon's current owner (boot + bus name), the ids in
--- its history and the time (os.time()). Returns the list of ids.
--- - another owner: dunst (or the session) restarted, ids started over
--- - not in the history for KEEP_UNLISTED_S: removed, or long gone
--- - beyond MAX_IMAGES: oldest first
-function M.stale(index, owner, historyIds, nowSec)
-  local drop = {}
-  local keep = {}
+-- Kept images whose notification is confirmed gone. index: { [id] = { file,
+-- owner, at, closed, listed } } (keys are strings; at and closed in
+-- os.time(); listed: the history has shown it).
+-- ctx: { owner = the daemon's current owner (boot + bus name), listed = set
+-- of ids in its history, onScreen = displayed + waiting, now = os.time() }.
+-- A notification is gone when it is not in the history and either
+-- - the history showed it before (it was removed; "Show again" from the
+--   panel clears `listed` first, since that takes it out while on screen),
+-- - dunst signalled it closed (only seen while its sender is connected:
+--   dunst sends the signal to the sender, and notify-send has exited), or
+-- - nothing is on screen or waiting (it closed while nobody watched).
+-- One still on screen is not in the history yet, so "not listed" alone
+-- proves nothing. Also dropped: images of an
+-- earlier dunst (ids start over), and the oldest beyond MAX_IMAGES.
+-- Returns the ids to drop, sorted.
+function M.stale(index, ctx)
+  local drop, keep = {}, {}
+  local now = ctx.now or 0
   for key, rec in pairs(index or {}) do
-    local listed = historyIds[tonumber(key)] == true
-    if owner ~= nil and rec.owner ~= owner then
-      table.insert(drop, key)
-    elseif not listed and (nowSec - (tonumber(rec.at) or 0)) > M.KEEP_UNLISTED_S then
-      table.insert(drop, key)
-    else
-      table.insert(keep, key)
+    local listed = ctx.listed[tonumber(key)] == true
+    local gone = false
+    if ctx.owner ~= nil and rec.owner ~= ctx.owner then
+      gone = true
+    elseif not listed then
+      local closed = tonumber(rec.closed)
+      if rec.listed then
+        gone = true
+      elseif closed ~= nil then
+        -- the history may not show it yet right after the signal
+        gone = now - closed >= M.CLOSED_GRACE_S
+      else
+        gone = ctx.onScreen == 0 and now - (tonumber(rec.at) or 0) >= M.NEW_GRACE_S
+      end
     end
+    table.insert(gone and drop or keep, key)
   end
   if #keep > M.MAX_IMAGES then
     table.sort(keep, function(a, b)
@@ -202,6 +223,23 @@ function M.stale(index, owner, historyIds, nowSec)
   end
   table.sort(drop)
   return drop
+end
+
+-- A NotificationClosed signal line from watch.sh -> the id, or nil.
+function M.closedId(line)
+  if string.find(line, '"member":"NotificationClosed"', 1, true) == nil then
+    return nil
+  end
+  -- payload {"type":"uu","data":[id,reason]}
+  return tonumber(string.match(line, '"data":%[(%d+),%d+%]'))
+end
+
+-- File name stem of a copied image: the same file (path, size, mtime) gives
+-- the same name and is copied once. crc32: lib/png.luau's.
+function M.fileStem(crc32, path, info)
+  local size = type(info) == "table" and tonumber(info.size) or 0
+  local mtime = type(info) == "table" and tonumber(info.mtime) or 0
+  return string.format("f-%08x-%d", crc32(path .. "|" .. tostring(size) .. "|" .. tostring(mtime)), size)
 end
 
 return M

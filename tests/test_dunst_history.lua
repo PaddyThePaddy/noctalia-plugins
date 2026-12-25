@@ -182,7 +182,19 @@ return function(t)
         return h.files[p]
       end,
       fileExists = function(p)
-        return h.files[p] ~= nil
+        if h.files[p] ~= nil then
+          return true
+        end
+        for f in pairs(h.files) do
+          if f:sub(1, #p + 1) == p .. "/" then
+            return true -- a folder
+          end
+        end
+        return false
+      end,
+      fileInfo = function(p)
+        local c = h.files[p]
+        return c and { size = #c, mtime = 1, isDir = false } or nil
       end,
       removeFile = function(p)
         h.files[p] = nil
@@ -833,35 +845,101 @@ return function(t)
     t.eq(capture.extension("/x/y"), "png")
   end)
 
-  t.case("dunst-history capture: which kept images are dropped", function()
+  t.case("dunst-history capture: an image goes only once its notification is confirmed gone", function()
     local now = 100000
+    local function rec(owner, at, closed)
+      return { file = "f", owner = owner or "b/:1.50", at = at or (now - 60), closed = closed }
+    end
     local index = {
-      ["1"] = { file = "a", owner = "b/:1.5", at = now },
-      ["2"] = { file = "b", owner = "b/:1.50", at = now - 10 },
-      ["3"] = { file = "c", owner = "b/:1.50", at = now - capture.KEEP_UNLISTED_S - 1 },
-      ["4"] = { file = "d", owner = "b/:1.50", at = now - capture.KEEP_UNLISTED_S - 1 },
+      ["1"] = rec("b/:1.5"), -- an earlier dunst
+      ["2"] = rec(nil, nil, now - 5), -- closed, not in the history (history_ignore, removed)
+      ["3"] = rec(nil, nil, now - 1), -- closed a moment ago: the history may not show it yet
+      ["4"] = rec(), -- not closed, not listed: on screen?
+      ["5"] = rec(nil, nil, now - 60), -- closed and in the history
+      ["6"] = rec(nil, now - 2), -- just kept
     }
-    local drop = capture.stale(index, "b/:1.50", { [4] = true }, now)
-    t.eq(table.concat(drop, ","), "1,3", "another dunst; long gone from the history")
-    t.eq(#capture.stale(index, nil, {}, now), 2, "owner unknown: only age counts")
+    local function drop(listed, onScreen)
+      return table.concat(capture.stale(index, { owner = "b/:1.50", listed = listed, onScreen = onScreen, now = now }), ",")
+    end
+    t.eq(drop({ [5] = true }, 1), "1,2", "something on screen: only signalled closes count")
+    t.eq(drop({ [5] = true }, 0), "1,2,4", "nothing on screen or waiting: unlisted means gone (not the newest, not 3 in its grace)")
+    t.eq(drop({ [5] = true }, nil), "1,2", "screen unknown")
+    t.eq(drop({ [2] = true, [4] = true, [5] = true }, 0), "1", "listed: kept")
+    index["7"] = { file = "f", owner = "b/:1.50", at = now - 1, listed = true }
+    t.eq(drop({ [5] = true }, 1), "1,2,7", "was in the history, is not any more: removed")
+    local many = {}
+    for i = 1, capture.MAX_IMAGES + 2 do
+      many[tostring(i)] = { file = "f", owner = "o", at = i }
+    end
+    local listed = {}
+    for i = 1, capture.MAX_IMAGES + 2 do
+      listed[i] = true
+    end
+    t.eq(table.concat(capture.stale(many, { owner = "o", listed = listed, onScreen = 0, now = 1000 }), ","), "1,2", "oldest beyond the cap")
   end)
+
+  t.case("dunst-history capture: NotificationClosed lines and copied file names", function()
+    local line = '{"type":"signal","endian":"l","flags":1,"version":1,"cookie":120,"timestamp-realtime":1,'
+      .. '"sender":":1.16331","path":"/org/freedesktop/Notifications","interface":"org.freedesktop.Notifications",'
+      .. '"member":"NotificationClosed","payload":{"type":"uu","data":[63,1]}}'
+    t.eq(capture.closedId(line), 63)
+    t.eq(capture.closedId(line:gsub("NotificationClosed", "ActionInvoked")), nil)
+    local a = capture.fileStem(png.crc32, "/tmp/a.jpg", { size = 10, mtime = 5 })
+    t.eq(a, capture.fileStem(png.crc32, "/tmp/a.jpg", { size = 10, mtime = 5 }), "same file, same name")
+    t.truthy(a ~= capture.fileStem(png.crc32, "/tmp/a.jpg", { size = 10, mtime = 6 }), "changed file, new name")
+    t.truthy(a:match("^f%-%x+%-10$"), a)
+  end)
+
+  t.case("dunst-history png: memory stays near one slice, whatever the image size", function()
+    local saved = png.PARSE_SLICE
+    png.PARSE_SLICE = 400
+    local w, h = 100, 100
+    local bytes = {}
+    for i = 1, w * h * 4 do
+      bytes[i] = i % 251
+    end
+    local job = assert(png.newJob({ w, h, w * 4, true, 8, 4, "@bytes:1" }, table.concat(bytes, ","), json.decode, 10))
+    local most = 0
+    local result
+    repeat
+      result = job:advance()
+      most = math.max(most, job.buf and #job.buf or 0)
+    until result ~= nil
+    png.PARSE_SLICE = saved
+    t.truthy(most < 1000, "buffer peaked at " .. most .. " of " .. #bytes .. " bytes")
+    t.eq(result, png.fromHint({ w, h, w * 4, true, 8, 4, bytes }, 10), "same file as converting a byte table")
+  end)
+
+  local TMP = "/tmp/dh"
+
+  local function started(h)
+    h.capture('{"type":"capture_started","dir":"' .. TMP .. '"}')
+  end
 
   local function rawEntry(id, ts, icon)
     return string.format('{"id":{"type":"i","data":%d},"timestamp":{"type":"x","data":%d},"appname":{"type":"s","data":"Zen"},'
       .. '"icon_path":{"type":"s","data":"%s"}}', id, ts, icon or "")
   end
 
-  local function snapshotWith(list, ownerName)
+  -- onScreen: displayed + waiting (default 1: something on screen, so only
+  -- NotificationClosed proves a notification gone)
+  local function snapshotWith(list, ownerName, onScreen)
     return "uptime 92765.89\nboot b1\nnow 1797948425\n"
       .. 'server {"type":"ssss","data":["dunst","knopwob","1.13.2","1.2"]}\n'
       .. 'history {"type":"aa{sv}","data":[[' .. table.concat(list, ",") .. "]]}\n"
+      .. 'prop displayedLength {"type":"u","data":' .. (onScreen or 1) .. "}\n"
+      .. 'prop waitingLength {"type":"u","data":0}\n'
       .. 'owner {"type":"s","data":["' .. (ownerName or ":1.50") .. '"]}\n'
+  end
+
+  local function closedLine(id)
+    return '{"type":"signal","sender":":1.50","member":"NotificationClosed","payload":{"type":"uu","data":[' .. id .. ",2]}}"
   end
 
   local function imageFiles(h)
     local out = {}
     for p in pairs(h.files) do
-      if p:match("^/data/images/.*%.png$") or p:match("^/data/images/.*%.jpg$") then
+      if p:sub(1, #TMP + 8) == TMP .. "/images/" and not p:match("index%.json$") then
         table.insert(out, p)
       end
     end
@@ -869,26 +947,56 @@ return function(t)
     return out
   end
 
-  t.case("dunst-history service: keeps a notification's pixels and shows them once it is in the history", function()
+  -- runs fn with os.time() at a clock the test moves: fn(advance)
+  local function withClock(fn)
+    local realTime = os.time
+    local clock = realTime()
+    os.time = function(...)
+      if select("#", ...) > 0 then
+        return realTime(...)
+      end
+      return clock
+    end
+    local ok, err = pcall(fn, function(s)
+      clock = clock + s
+    end)
+    os.time = realTime
+    assert(ok, err)
+  end
+
+  local PIXELS = imageHint(2, 2, 8, { 255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 255, 255 })
+
+  local function keep(h, cookie, id, hint)
+    h.capture(notifyLine(":1.9", cookie, "", hint or PIXELS))
+    h.capture(replyLine(":1.9", cookie, id))
+    h.tick()
+  end
+
+  t.case("dunst-history service: keeps a notification's pixels in /tmp and shows them once it is in the history", function()
     local h = newHost({ appIcons = { Zen = "/usr/share/icons/zen.png" } })
     h.snapshot = snapshotWith({})
     h.tick()
     t.truthy(h.captureCommand:find("capture.sh", 1, true))
-    h.capture('{"type":"capture_started"}')
+    h.capture(notifyLine(":1.9", 3, "", PIXELS))
+    h.capture(replyLine(":1.9", 3, 6))
+    h.tick()
+    t.eq(#imageFiles(h), 0, "nothing is kept before capture.sh names its folder")
+    started(h)
     t.eq(h.state.status.capture, "listening")
-    h.capture(notifyLine(":1.9", 4, "", imageHint(2, 2, 8, { 255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 255, 255 })))
+    h.capture(notifyLine(":1.9", 4, "", PIXELS))
     h.capture(replyLine(":1.8", 4, 7)) -- another caller's serial 4: not this one
+    h.tick()
     t.eq(#imageFiles(h), 0)
     h.capture(replyLine(":1.9", 4, 7))
     t.eq(#imageFiles(h), 0, "converted on the next update")
     h.tick()
     local files = imageFiles(h)
     t.eq(#files, 1)
-    t.truthy(files[1]:match("^/data/images/7%-"), files[1])
+    t.truthy(files[1]:match("^/tmp/dh/images/px%-%x+%-2x2%-%d+%.png$"), files[1])
     t.eq(readPng(h.files[files[1]]).width, 2)
     -- the notification closes and enters the history
     h.snapshot = snapshotWith({ rawEntry(7, 92763390085), rawEntry(6, 92763000000) })
-    h.service.onIpc("refresh")
+    h.stream(closedLine(7))
     h.tick()
     local e7, e6 = h.state.entries[1], h.state.entries[2]
     t.eq(e7.id, 7)
@@ -896,29 +1004,61 @@ return function(t)
     t.eq(e7.appIcon, "/usr/share/icons/zen.png")
     t.eq(e6.image, nil, "nothing kept for 6")
     t.eq(e6.appIcon, "/usr/share/icons/zen.png")
-    -- the index survives a restart of the plugin
+    -- the index (in /tmp) survives a restart of the plugin
     h.service = h.load("service.luau")
+    started(h)
     h.tick()
     t.eq(h.state.entries[1].image, files[1])
   end)
 
-  t.case("dunst-history service: copies image files before their sender deletes them", function()
+  t.case("dunst-history service: identical images share one file", function()
+    withClock(function(advance)
+      local h = newHost()
+      h.snapshot = snapshotWith({})
+      h.tick()
+      started(h)
+      keep(h, 1, 10)
+      keep(h, 2, 11)
+      keep(h, 3, 12, imageHint(1, 1, 4, { 9, 9, 9, 255 }))
+      t.eq(#imageFiles(h), 2, "two different images")
+      -- 10 closes and is not in the history; 11 still uses the file
+      h.snapshot = snapshotWith({ rawEntry(11, 20), rawEntry(12, 30) })
+      h.stream(closedLine(10))
+      advance(capture.CLOSED_GRACE_S + 1)
+      h.tick(5000)
+      h.tick()
+      t.eq(#imageFiles(h), 2, "still used by 11")
+      h.snapshot = snapshotWith({ rawEntry(12, 30) })
+      h.stream(closedLine(11))
+      advance(capture.CLOSED_GRACE_S + 1)
+      h.tick(5000)
+      h.tick()
+      t.eq(#imageFiles(h), 1, "no one uses it any more")
+    end)
+  end)
+
+  t.case("dunst-history service: copies image files once, before their sender deletes them", function()
     local h = newHost()
     h.snapshot = snapshotWith({})
     h.tick()
-    h.files["/tmp/org.chromium.Chromium.scoped_dir.x/icon.png"] = "PNGDATA"
-    h.capture(notifyLine(":1.9", 5, "", { ["image-path"] = { type = "s", data = "/tmp/org.chromium.Chromium.scoped_dir.x/icon.png" } }))
-    h.capture(replyLine(":1.9", 5, 8))
+    started(h)
+    local src = "/tmp/org.chromium.Chromium.scoped_dir.x/icon.png"
+    h.files[src] = "PNGDATA"
+    keep(h, 5, 8, '{"image-path":{"type":"s","data":"' .. src .. '"}}')
     h.drain()
-    h.files["/tmp/org.chromium.Chromium.scoped_dir.x/icon.png"] = nil -- Chromium cleans up
+    keep(h, 6, 9, '{"image-path":{"type":"s","data":"' .. src .. '"}}')
+    h.drain()
+    t.eq(#h.runsOf("cp -- " .. src), 1, "the same file is copied once")
+    h.files[src] = nil -- Chromium cleans up
     local files = imageFiles(h)
     t.eq(#files, 1)
     t.eq(h.files[files[1]], "PNGDATA")
-    h.snapshot = snapshotWith({ rawEntry(8, 92763390085, "/tmp/org.chromium.Chromium.scoped_dir.x/icon.png") })
+    t.truthy(files[1]:match("/f%-%x+%-7%.png$"), files[1])
+    h.snapshot = snapshotWith({ rawEntry(8, 92763390085, src) })
     h.service.onIpc("refresh")
     h.tick()
     t.eq(h.state.entries[1].image, files[1])
-    t.eq(h.state.entries[1].icon, "/tmp/org.chromium.Chromium.scoped_dir.x/icon.png", "the rule field is unchanged")
+    t.eq(h.state.entries[1].icon, src, "the rule field is unchanged")
   end)
 
   t.case("dunst-history service: falls back to dunst's icon_path while that file exists", function()
@@ -934,37 +1074,123 @@ return function(t)
     local h = newHost()
     h.snapshot = snapshotWith({})
     h.tick()
-    local hint = imageHint(1, 1, 4, { 1, 2, 3, 255 })
-    h.capture(notifyLine(":1.9", 1, "", hint))
-    h.capture(replyLine(":1.9", 1, 9))
-    h.tick()
+    started(h)
+    keep(h, 1, 9)
     t.eq(#imageFiles(h), 1)
-    h.capture(notifyLine(":1.9", 2, "", hint))
-    h.capture(replyLine(":1.9", 2, 9))
-    h.tick()
+    keep(h, 2, 9, imageHint(1, 1, 4, { 1, 2, 3, 255 }))
     t.eq(#imageFiles(h), 1, "replaced, not added")
-    h.capture(notifyLine(":1.9", 3, "", {}))
-    h.capture(replyLine(":1.9", 3, 9))
+    keep(h, 3, 9, "{}")
     t.eq(#imageFiles(h), 0)
     -- a call that never got its reply is forgotten
-    h.capture(notifyLine(":1.9", 4, "", hint))
+    h.capture(notifyLine(":1.9", 4, "", PIXELS))
     h.tick(capture.PENDING_MS + 1)
     h.capture(replyLine(":1.9", 4, 9))
+    h.tick()
     t.eq(#imageFiles(h), 0)
   end)
 
-  t.case("dunst-history service: images of an earlier dunst are dropped, stray files removed", function()
+  t.case("dunst-history service: an image stays while its notification is on screen, goes once confirmed gone", function()
     local h = newHost()
+    local realTime = os.time
+    local clock = realTime()
+    os.time = function(...)
+      if select("#", ...) > 0 then
+        return realTime(...)
+      end
+      return clock
+    end
+    local ok, err = pcall(function()
+      h.snapshot = snapshotWith({}, nil, 1)
+      h.tick()
+      started(h)
+      keep(h, 1, 4)
+      keep(h, 2, 5, imageHint(1, 1, 4, { 1, 2, 3, 255 }))
+      t.eq(#imageFiles(h), 2)
+      -- on screen for a long time, not in the history yet
+      clock = clock + 3600
+      h.service.onIpc("refresh")
+      h.tick()
+      t.eq(#imageFiles(h), 2, "not in the history, but not closed either")
+      -- 4 closes into the history, 5 closes and is not kept (history_ignore)
+      h.snapshot = snapshotWith({ rawEntry(4, 40) }, nil, 0)
+      h.stream(closedLine(4))
+      h.stream(closedLine(5))
+      h.tick()
+      t.eq(#imageFiles(h), 2, "within the grace after the signal")
+      clock = clock + capture.CLOSED_GRACE_S + 1
+      h.tick(capture.CLOSED_GRACE_S * 1000 + 1500) -- the service's own recheck
+      h.tick()
+      t.eq(#imageFiles(h), 1, "5 is gone, 4 is in the history")
+      t.eq(h.state.entries[1].image ~= nil, true)
+      -- "Show again" takes 4 out of the history while it is on screen
+      h.service.onIpc("pop", "4")
+      h.snapshot = snapshotWith({}, nil, 1)
+      h.tick()
+      h.tick(5000)
+      t.eq(#imageFiles(h), 1, "shown again: kept")
+      -- removed from the history after it closed again
+      h.stream(closedLine(4))
+      h.snapshot = snapshotWith({}, nil, 0)
+      clock = clock + capture.CLOSED_GRACE_S + 1
+      h.tick(5000)
+      h.tick()
+      t.eq(#imageFiles(h), 0)
+    end)
+    os.time = realTime
+    assert(ok, err)
+  end)
+
+  t.case("dunst-history service: removing a notification from the history drops its image at once", function()
+    local h = newHost()
+    h.snapshot = snapshotWith({}, nil, 1)
+    h.tick()
+    started(h)
+    keep(h, 1, 4) -- notify-send style: its sender is gone, no NotificationClosed reaches us
+    keep(h, 2, 5, imageHint(1, 1, 4, { 1, 2, 3, 255 }))
+    h.snapshot = snapshotWith({ rawEntry(4, 40), rawEntry(5, 50) }, nil, 1)
+    h.service.onIpc("refresh")
+    h.tick()
+    t.eq(#imageFiles(h), 2)
+    h.snapshot = snapshotWith({ rawEntry(5, 50) }, nil, 1) -- 4 removed (panel, dunstctl history-rm)
+    h.service.onIpc("remove", "4")
+    h.tick()
+    h.tick()
+    t.eq(#imageFiles(h), 1, "something is still on screen, yet 4 is confirmed gone")
+  end)
+
+  t.case("dunst-history service: images closed while nobody watched go once nothing is on screen", function()
+    local h = newHost()
+    h.files[TMP .. "/images/px-1.png"] = "png"
+    h.files[TMP .. "/images/index.json"] = json.encode({
+      ["3"] = { file = TMP .. "/images/px-1.png", owner = "b1/:1.50", at = os.time() - 100 },
+    })
+    h.snapshot = snapshotWith({}, nil, 1)
+    started(h)
+    h.tick()
+    t.eq(#imageFiles(h), 1, "something on screen: it may be 3")
+    h.snapshot = snapshotWith({}, nil, 0)
+    h.service.onIpc("refresh")
+    h.tick()
+    t.eq(#imageFiles(h), 0)
+  end)
+
+  t.case("dunst-history service: images of an earlier dunst are dropped, stray and old files removed", function()
+    local h = newHost()
+    h.files["/data/images/3-1-1.png"] = "from 1.1.0"
+    h.files["/data/images/index.json"] = "{}"
+    h.files["/data/spool/notify-1.json"] = "x"
+    h.service = h.load("service.luau")
+    t.eq(h.files["/data/images/3-1-1.png"], nil, "the data-folder images of 1.1.0 are removed")
+    t.eq(h.files["/data/spool/notify-1.json"], nil)
     h.snapshot = snapshotWith({})
     h.tick()
-    local hint = imageHint(1, 1, 4, { 1, 2, 3, 255 })
-    h.capture(notifyLine(":1.9", 1, "", hint))
-    h.capture(replyLine(":1.9", 1, 3))
-    h.tick()
+    started(h)
+    keep(h, 1, 3)
     t.eq(#imageFiles(h), 1)
-    h.files["/data/images/99-1-1.png"] = "stray"
+    h.files[TMP .. "/images/px-stray.png"] = "stray"
     h.service = h.load("service.luau")
-    t.eq(h.files["/data/images/99-1-1.png"], nil, "not in the index")
+    started(h)
+    t.eq(h.files[TMP .. "/images/px-stray.png"], nil, "not in the index")
     t.eq(#imageFiles(h), 1)
     -- dunst restarted: new bus name, ids start over
     h.snapshot = snapshotWith({ rawEntry(3, 30) }, ":1.77")
@@ -972,69 +1198,71 @@ return function(t)
     t.eq(#imageFiles(h), 0)
     t.eq(h.state.entries[1].image, nil, "id 3 of the new dunst is another notification")
   end)
+
   t.case("dunst-history panel: cards show the kept image, else the app icon, else a bell", function()
     local h = newHost({ appIcons = { Slack = "/icons/slack.svg" } })
-    h.files["/data/images/3-1-1.png"] = "png"
-    h.files["/data/images/index.json"] = json.encode({ ["3"] = { file = "/data/images/3-1-1.png", owner = "b1/:1.50", at = os.time() } })
-    h.service = h.load("service.luau")
+    h.files[TMP .. "/images/px-a.png"] = "png"
+    h.files[TMP .. "/images/index.json"] = json.encode({ ["3"] = { file = TMP .. "/images/px-a.png", owner = "b1/:1.50", at = os.time() } })
     local ui, panel = uiMock(h)
     local p = h.load("panel.luau", { ui = ui, panel = panel })
+    started(h)
     h.tick()
     p.onOpen({})
     h.drain()
-    local cards = find(h.tree, function(n)
-      return n.kind == "row" and n.props.onClick ~= nil and n.props.tooltip ~= nil
-    end)
-    t.eq(#cards, 2)
-    local zen, slack = cards[1].children[1], cards[2].children[1]
+    local function cards()
+      return find(h.tree, function(n)
+        return n.kind == "row" and n.props.onClick ~= nil and n.props.tooltip ~= nil
+      end)
+    end
+    t.eq(#cards(), 2)
+    local zen, slack = cards()[1].children[1], cards()[2].children[1]
     t.eq(zen.kind, "image")
-    t.eq(zen.props.path, "/data/images/3-1-1.png")
+    t.eq(zen.props.path, TMP .. "/images/px-a.png")
     t.eq(zen.props.fit, "cover")
     t.eq(slack.kind, "image")
     t.eq(slack.props.path, "/icons/slack.svg")
     h.appIcons = {}
-    h.service = h.load("service.luau")
-    h.files["/data/images/index.json"] = nil
+    h.files[TMP .. "/images/index.json"] = nil
     h.service = h.load("service.luau")
     h.tick()
-    local bell = find(h.tree, function(n)
-      return n.kind == "row" and n.props.onClick ~= nil and n.props.tooltip ~= nil
-    end)[2].children[1]
+    local bell = cards()[2].children[1]
     t.eq(bell.kind, "column")
     t.eq(bell.children[1].props.name, "bell")
   end)
+
   t.case("dunst-history service: large images come through a spool file", function()
     local h = newHost()
-    h.files["/data/spool/notify-1-1-9.json"] = "left over"
-    h.service = h.load("service.luau")
-    t.eq(h.files["/data/spool/notify-1-1-9.json"], nil, "the spool is emptied on start")
-    t.truthy(h.captureCommand:find("'/data/spool'", 1, true), h.captureCommand)
+    h.files[TMP .. "/spool/notify-1-1-9.json"] = "left over"
     h.snapshot = snapshotWith({})
     h.tick()
-    local hint = imageHint(1, 1, 4, { 1, 2, 3, 255 })
-    h.files["/data/spool/notify-1-1-1.json"] = notifyLine(":1.9", 6, "", hint) .. "\n"
-    h.capture('{"type":"capture_file","path":"/data/spool/notify-1-1-1.json"}')
-    t.eq(h.files["/data/spool/notify-1-1-1.json"], nil, "read once, then removed")
+    started(h)
+    t.eq(h.files[TMP .. "/spool/notify-1-1-9.json"], nil, "the spool is emptied when capture.sh starts")
+    h.files[TMP .. "/spool/notify-1-1-1.json"] = notifyLine(":1.9", 6, "", imageHint(1, 1, 4, { 1, 2, 3, 255 })) .. "\n"
+    h.capture('{"type":"capture_file","path":"' .. TMP .. '/spool/notify-1-1-1.json"}')
+    t.eq(h.files[TMP .. "/spool/notify-1-1-1.json"], nil, "read once, then removed")
     h.capture(replyLine(":1.9", 6, 11))
     h.tick()
     t.eq(#imageFiles(h), 1)
     -- paths outside the spool are not read
-    h.files["/home/u/.ssh/id"] = notifyLine(":1.9", 7, "", hint)
+    h.files["/home/u/.ssh/id"] = notifyLine(":1.9", 7, "", imageHint(1, 1, 4, { 4, 5, 6, 255 }))
     h.capture('{"type":"capture_file","path":"/home/u/.ssh/id"}')
-    h.capture('{"type":"capture_file","path":"/data/spool/../../home/u/.ssh/id"}')
+    h.capture('{"type":"capture_file","path":"' .. TMP .. '/spool/../../home/u/.ssh/id"}')
     h.capture(replyLine(":1.9", 7, 12))
     h.tick()
     t.eq(#imageFiles(h), 1)
     t.truthy(h.files["/home/u/.ssh/id"] ~= nil)
   end)
 
-  t.case("dunst-history capture.sh: long lines go to a file, and awk flushes every line", function()
+  t.case("dunst-history capture.sh: a private /tmp folder; long lines go to a file; awk flushes", function()
     local f = assert(io.open(dir .. "/scripts/capture.sh"))
     local src = f:read("a")
     f:close()
     t.truthy(src:find("fflush()", 1, true), "awk flushes")
     t.truthy(src:find("length($0) <= 16384", 1, true))
+    t.truthy(src:find('mkdir -m 700 "$dir"', 1, true))
+    t.truthy(src:find('[ -L "$dir" ] || [ ! -d "$dir" ] || [ ! -O "$dir" ]', 1, true), "refuses a folder it does not own")
   end)
+
   t.case("dunst-history capture: pixel bytes are cut out before decoding", function()
     local line = notifyLine(":1.9", 3, "", '{"icon_data":{"type":"(iiibiiay)","data":[1,1,4,false,8,4,[9,8,7,6]]},'
       .. '"image-data":{"type":"(iiibiiay)","data":[2,1,8,true,8,4,[1,2,3,4,5,6,7,8]]},'
@@ -1081,6 +1309,7 @@ return function(t)
     local h = newHost()
     h.snapshot = snapshotWith({})
     h.tick()
+    started(h)
     local bytes = {}
     for i = 1, 64 * 64 * 4 do
       bytes[i] = i % 256

@@ -12,8 +12,8 @@
 -- large image (a 512 px avatar is 1 MB of pixels, 4 MB of JSON) takes
 -- longer than that. So the work is a job: job:step(seconds) does a slice
 -- of it and returns, and the service calls it again on its next update.
---   parse   the pixel bytes, JSON text, decoded natively in slices
---   scale   output rows
+--   stream  the pixel bytes (JSON text) decoded natively in slices, each
+--           source row added into its output row as soon as it is complete
 --   encode  output rows, then the checksums of the file
 --
 -- Written in the syntax shared by Luau and Lua 5.4 (tests provide bit32).
@@ -93,10 +93,30 @@ end
 local Job = {}
 Job.__index = Job
 
+-- Which source pixels each output pixel averages: up to 4 per axis, evenly
+-- spread over the source span it covers. -> first, last, step per output
+-- index (0-based).
+local function spans(src, out)
+  local first, last, step = {}, {}, {}
+  for o = 0, out - 1 do
+    local a = floor(o * src / out)
+    local b = math.max(a + 1, floor((o + 1) * src / out))
+    local st = math.max(1, floor((b - a) / 4))
+    first[o], step[o] = a, st
+    last[o] = a + floor((b - 1 - a) / st) * st
+  end
+  return first, last, step
+end
+
 -- tuple: the image-data hint { width, height, rowstride, has_alpha,
 -- bits_per_sample, channels, bytes }. bytes is a table of numbers, or nil
 -- with text (the JSON array's inside: "1,2,3") and decode (a JSON decoder).
 -- -> job, or nil and a reason.
+--
+-- The source is never held whole: text is decoded a slice at a time, each
+-- complete source row is added into the output row it belongs to (only the
+-- sampled rows and columns), and the rows before it are dropped. Memory
+-- stays near one slice plus the 128 px output, whatever the source size.
 function M.newJob(tuple, text, decode, maxSide)
   if type(tuple) ~= "table" then
     return nil, "not an image"
@@ -107,36 +127,55 @@ function M.newJob(tuple, text, decode, maxSide)
   if w == nil or h == nil or stride == nil or w < 1 or h < 1 or (bytes == nil and type(text) ~= "string") then
     return nil, "malformed image"
   end
-  if bits ~= 8 or (channels ~= 3 and channels ~= 4) then
+  if bits ~= 8 or (channels ~= 3 and channels ~= 4) or stride < w * channels then
     return nil, "unsupported image format"
   end
   if w > 8192 or h > 8192 then
     return nil, "image too large"
   end
   local ow, oh = M.fitSize(w, h, maxSide)
+  local rowFirst, rowLast, rowStep = spans(h, oh)
+  local colFirst, colLast, colStep = spans(w, ow)
+  -- source row -> output row it is sampled for
+  local rowTarget = {}
+  for oy = 0, oh - 1 do
+    local y = rowFirst[oy]
+    while y <= rowLast[oy] do
+      rowTarget[y] = oy
+      y = y + rowStep[oy]
+    end
+  end
   return setmetatable({
     w = w, h = h, stride = stride, channels = channels,
     alpha = channels == 4 and tuple[4] ~= false,
     ow = ow, oh = oh,
-    bytes = bytes or {},
+    rowFirst = rowFirst, rowLast = rowLast, rowTarget = rowTarget,
+    colFirst = colFirst, colLast = colLast, colStep = colStep,
+    -- decoded bytes: buf[i] is source byte base + i (1-based)
+    buf = bytes or {}, base = 0,
     count = bytes and #bytes or 0,
     text = bytes == nil and text or nil,
     pos = 1,
     decode = decode,
-    phase = bytes and "check" or "parse",
-    out = {}, k = 0, oy = 0,
+    y = 0, -- next source row
+    accR = {}, accG = {}, accB = {}, accA = {}, accN = {},
+    out = {},
+    phase = "stream",
     rows = {}, ey = 0, a = 1, b = 0,
   }, Job), nil
 end
 
--- One slice of JSON text -> numbers appended to self.bytes.
-function Job:parseSlice()
+-- One slice of JSON text -> numbers appended to buf. Rows already used
+-- are dropped first.
+function Job:decodeSlice()
   local text = self.text
   local len = #text
-  if self.pos > len then
-    self.text = nil
-    self.phase = "check"
-    return
+  local keepFrom = self.y * self.stride -- bytes before row y are done
+  if keepFrom > self.base then
+    local from = keepFrom - self.base + 1
+    local n = self.count - keepFrom
+    self.buf = n > 0 and table.move(self.buf, from, from + n - 1, 1, {}) or {}
+    self.base = keepFrom
   end
   local last = math.min(len, self.pos + M.PARSE_SLICE)
   if last < len then
@@ -147,57 +186,80 @@ function Job:parseSlice()
     self.failed = "unreadable image data"
     return
   end
-  table.move(list, 1, #list, self.count + 1, self.bytes)
+  table.move(list, 1, #list, self.count - self.base + 1, self.buf)
   self.count = self.count + #list
   self.pos = last + 2
+  if self.pos > len then
+    self.text = nil
+  end
 end
 
--- One output row, averaging up to 4x4 source pixels per output pixel,
--- weighted by alpha (transparent pixels add no color).
-function Job:scaleRow()
-  local w, h, ow, oh = self.w, self.h, self.ow, self.oh
-  local stride, channels, alpha, bytes, out = self.stride, self.channels, self.alpha, self.bytes, self.out
-  local k = self.k
-  local oy = self.oy
-  local y0 = floor(oy * h / oh)
-  local y1 = math.max(y0 + 1, floor((oy + 1) * h / oh))
-  local ystep = math.max(1, floor((y1 - y0) / 4))
-  for ox = 0, ow - 1 do
-    local x0 = floor(ox * w / ow)
-    local x1 = math.max(x0 + 1, floor((ox + 1) * w / ow))
-    local xstep = math.max(1, floor((x1 - x0) / 4))
-    local r, g, b, a, n = 0, 0, 0, 0, 0
-    local y = y0
-    while y < y1 do
-      local x = x0
-      local base = y * stride + 1
-      while x < x1 do
-        local i = base + x * channels
-        local pa = alpha and bytes[i + 3] or 255
-        r = r + bytes[i] * pa
-        g = g + bytes[i + 1] * pa
-        b = b + bytes[i + 2] * pa
-        a = a + pa
-        n = n + 1
-        x = x + xstep
-      end
-      y = y + ystep
-    end
-    if a > 0 then
-      out[k + 1] = floor(r / a + 0.5)
-      out[k + 2] = floor(g / a + 0.5)
-      out[k + 3] = floor(b / a + 0.5)
-    else
-      out[k + 1], out[k + 2], out[k + 3] = 0, 0, 0
-    end
-    out[k + 4] = floor(a / n + 0.5)
-    k = k + 4
+-- Adds source row y into its output row (alpha-weighted: transparent pixels
+-- add no color); writes the output row after its last sampled source row.
+function Job:addRow(y)
+  local oy = self.rowTarget[y]
+  if oy == nil then
+    return
   end
-  self.k = k
-  self.oy = oy + 1
-  if self.oy >= oh then
-    self.bytes = nil -- the source is no longer needed
+  local accR, accG, accB, accA, accN = self.accR, self.accG, self.accB, self.accA, self.accN
+  local ow = self.ow
+  if y == self.rowFirst[oy] then
+    for ox = 0, ow - 1 do
+      accR[ox], accG[ox], accB[ox], accA[ox], accN[ox] = 0, 0, 0, 0, 0
+    end
+  end
+  local buf, channels, alpha = self.buf, self.channels, self.alpha
+  local colFirst, colLast, colStep = self.colFirst, self.colLast, self.colStep
+  local rowBase = y * self.stride - self.base + 1
+  for ox = 0, ow - 1 do
+    local r, g, b, a, n = accR[ox], accG[ox], accB[ox], accA[ox], accN[ox]
+    local x, xl, st = colFirst[ox], colLast[ox], colStep[ox]
+    while x <= xl do
+      local i = rowBase + x * channels
+      local pa = alpha and buf[i + 3] or 255
+      r = r + buf[i] * pa
+      g = g + buf[i + 1] * pa
+      b = b + buf[i + 2] * pa
+      a = a + pa
+      n = n + 1
+      x = x + st
+    end
+    accR[ox], accG[ox], accB[ox], accA[ox], accN[ox] = r, g, b, a, n
+  end
+  if y == self.rowLast[oy] then
+    local out = self.out
+    local k = oy * ow * 4
+    for ox = 0, ow - 1 do
+      local a = accA[ox]
+      if a > 0 then
+        out[k + 1] = floor(accR[ox] / a + 0.5)
+        out[k + 2] = floor(accG[ox] / a + 0.5)
+        out[k + 3] = floor(accB[ox] / a + 0.5)
+      else
+        out[k + 1], out[k + 2], out[k + 3] = 0, 0, 0
+      end
+      out[k + 4] = floor(a / accN[ox] + 0.5)
+      k = k + 4
+    end
+  end
+end
+
+-- One unit of streaming: a complete source row, else one decoded slice.
+function Job:stream()
+  local y = self.y
+  if y >= self.h then
+    self.buf, self.text = nil, nil
+    self.accR, self.accG, self.accB, self.accA, self.accN = nil, nil, nil, nil, nil
     self.phase = "encode"
+    return
+  end
+  if self.count >= y * self.stride + self.w * self.channels then
+    self:addRow(y)
+    self.y = y + 1
+  elseif self.text ~= nil then
+    self:decodeSlice()
+  else
+    self.failed = "image data too short"
   end
 end
 
@@ -251,9 +313,12 @@ function Job:crcSlice()
   self.cpos = j + 1
   if self.cpos > #s then
     local ihdr = u32(self.ow) .. u32(self.oh) .. char(8, 6, 0, 0, 0)
+    local crc = bxor(self.crc, 0xFFFFFFFF)
     self.result = "\137PNG\r\n\26\n" .. chunk("IHDR", ihdr)
-      .. u32(#s - 4) .. s .. u32(bxor(self.crc, 0xFFFFFFFF))
+      .. u32(#s - 4) .. s .. u32(crc)
       .. chunk("IEND", "")
+    -- names the file: identical images get the same name and share it
+    self.contentId = string.format("%08x-%dx%d-%d", crc, self.ow, self.oh, #self.result)
     self.idat = nil
     self.phase = "done"
   end
@@ -266,16 +331,8 @@ function Job:advance()
     return false, self.failed
   end
   local phase = self.phase
-  if phase == "parse" then
-    self:parseSlice()
-  elseif phase == "check" then
-    if self.count < self.stride * (self.h - 1) + self.w * self.channels then
-      self.failed = "image data too short"
-    else
-      self.phase = "scale"
-    end
-  elseif phase == "scale" then
-    self:scaleRow()
+  if phase == "stream" then
+    self:stream()
   elseif phase == "encode" then
     self:encodeRow()
   elseif phase == "crc" then

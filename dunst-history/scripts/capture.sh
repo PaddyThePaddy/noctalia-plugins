@@ -11,18 +11,22 @@
 # Like watch.sh this is a monitor: it receives copies of messages, never
 # delays or changes them, and never starts a daemon.
 #
+# Kept images live in a private folder under /tmp (${TMPDIR:-/tmp}/
+# noctalia-dunst-history-<uid>): they are only needed while dunst's history
+# has their notification, and dunst's history does not survive a reboot
+# either. The script creates the folder (mode 700) and refuses one it does
+# not own or that is a symlink, since /tmp is shared with other users.
+#
 # An image arrives as a JSON array of its bytes, so a Notify line can be a
 # megabyte, and Noctalia's runStream drops lines that long (above ~64 KB).
 # awk passes short lines through and writes a long Notify line to a file in
-# $1 (the plugin's private data folder), printing only its path; other long
-# lines (the daemon's replies listing its whole history) are dropped. awk
-# flushes after every line: a filter that block-buffers into a pipe would
-# hold the short lines back (see watch.sh).
-#
-# Usage: capture.sh <spool dir>
+# <folder>/spool, printing only its path; other long lines (the daemon's
+# replies listing its whole history) are dropped. awk flushes after every
+# line: a filter that block-buffers into a pipe would hold the short lines
+# back (see watch.sh).
 #
 # Extra lines for the service:
-#   {"type":"capture_started"}
+#   {"type":"capture_started","dir":"<folder>"}
 #   {"type":"capture_stopped","code":N}
 #   {"type":"capture_error","error":"..."}
 #   {"type":"capture_file","path":"..."}   a long Notify line, in that file
@@ -32,23 +36,26 @@ if ! command -v busctl >/dev/null 2>&1; then
   exit 1
 fi
 
-spool=$1
-if [ -z "$spool" ] || ! mkdir -p "$spool"; then
-  echo '{"type":"capture_error","error":"no folder for large images"}'
+dir="${TMPDIR:-/tmp}/noctalia-dunst-history-$(id -u)"
+case "$dir" in
+  *'"'* | *'\'*) dir="/tmp/noctalia-dunst-history-$(id -u)" ;; # keep the JSON below valid
+esac
+mkdir -m 700 "$dir" 2>/dev/null
+if [ -L "$dir" ] || [ ! -d "$dir" ] || [ ! -O "$dir" ]; then
+  echo '{"type":"capture_error","error":"'"$dir"' is not a folder of this user"}'
   exit 1
 fi
-# JSON-safe: the service passes a data folder path without quotes or
-# backslashes; refuse anything else rather than print broken JSON
-case "$spool" in
-  *'"'* | *'\'*)
-    echo '{"type":"capture_error","error":"unusable folder name for large images"}'
-    exit 1 ;;
-esac
+chmod 700 "$dir"
+spool="$dir/spool"
+mkdir -p "$dir/images" "$spool" || {
+  echo '{"type":"capture_error","error":"cannot create folders in '"$dir"'"}'
+  exit 1
+}
 
 run=0
 while :; do
   run=$((run + 1))
-  echo '{"type":"capture_started"}'
+  printf '{"type":"capture_started","dir":"%s"}\n' "$dir"
   busctl --user monitor --json=short \
     --match "type='method_call',interface='org.freedesktop.Notifications',member='Notify'" \
     --match "type='method_return',sender='org.freedesktop.Notifications'" \

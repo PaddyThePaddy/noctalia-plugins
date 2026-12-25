@@ -14,8 +14,9 @@
 -- 3. Keeps notification images (scripts/capture.sh): dunst's history has
 --    none for images sent as pixels, and image files are often temporary.
 --    Each Notify call is paired with the daemon's reply (the id it gave it)
---    and its image is saved as <data dir>/images/<id>-<ms>.png (or a copy
---    of the file), dropped when dunst restarts or the entry is long gone.
+--    and its image is kept in a private folder under /tmp (converted to a
+--    small PNG, or a copy of the file; identical images share one file)
+--    until the notification is confirmed gone from dunst's history.
 -- 4. Runs the panel's and widget's commands ("command" state, or IPC):
 --      refresh, seen, pop <id>, remove <id>, clear, pause, resume,
 --      toggle-pause, close-all, open-url <url>, use-dunst, debug
@@ -39,7 +40,7 @@ local againAfter = false -- a change arrived while a refresh was running
 local lastRefresh = 0
 local lastCommandNonce = nil
 local owner = nil -- "<boot>/<daemon's bus name>" from the last snapshot
-local images = {} -- tostring(id) -> { file, owner, at }: kept images
+local images = {} -- tostring(id) -> { file, owner, at, closed }: kept images
 local pending = {} -- "<caller>#<serial>" -> { image, at }: Notify calls awaiting their id
 local appIcons = {} -- app name -> icon path, or false
 local imageSeq = 0
@@ -84,34 +85,72 @@ end
 
 -- ---------------------------------------------------------------------------
 -- Kept images
+--
+-- Everything lives in capture.sh's private folder under /tmp (it announces
+-- the folder when it starts; nothing is kept before that):
+--   images/index.json   id -> { file, owner, at, closed }
+--   images/px-*.png     converted pixels, named by content: shared by
+--                       every notification with the same image
+--   images/f-*.<ext>    copied files, named by path, size and mtime
+--   spool/              Notify lines too long for runStream
+
+local tmpDir = nil -- capture.sh's folder
+local onScreen = nil -- displayed + waiting, from the last snapshot
 
 local function imageDir()
-  local dir = noctalia.pluginDataDir()
-  return dir ~= nil and (dir .. "/images") or nil
+  return tmpDir ~= nil and (tmpDir .. "/images") or nil
 end
 
--- where capture.sh writes Notify lines too long for runStream
 local function spoolDir()
-  local dir = noctalia.pluginDataDir()
-  return dir ~= nil and (dir .. "/spool") or nil
+  return tmpDir ~= nil and (tmpDir .. "/spool") or nil
 end
 
-local function clearSpool()
-  local dir = spoolDir()
+local function clearDir(dir, except)
   local names = dir ~= nil and noctalia.listDir(dir) or nil
   for _, name in ipairs(type(names) == "table" and names or {}) do
-    noctalia.removeFile(dir .. "/" .. name)
+    if not (except and except[name]) then
+      noctalia.removeFile(dir .. "/" .. name)
+    end
+  end
+end
+
+-- Version 1.1.0 kept images in the plugin data folder.
+local function removeOldImageFolders()
+  local data = noctalia.pluginDataDir()
+  if data == nil then
+    return
+  end
+  local found = false
+  for _, sub in ipairs({ "images", "spool" }) do
+    local dir = data .. "/" .. sub
+    if noctalia.fileExists(dir) then
+      found = true
+      clearDir(dir)
+    end
+  end
+  if found then
+    noctalia.runAsync({ "rmdir", "--", data .. "/images", data .. "/spool" }, nil)
   end
 end
 
 local function saveImageIndex()
   local dir = imageDir()
   if dir ~= nil then
-    noctalia.mkdirAll(dir)
     noctalia.writeFile(dir .. "/index.json", noctalia.json.encode(images))
   end
 end
 
+local function fileUsed(file)
+  for _, rec in pairs(images) do
+    if rec.file == file then
+      return true
+    end
+  end
+  return false
+end
+
+-- Reads the index of the folder capture.sh announced, and removes files
+-- nothing points at (a crash between writing and indexing).
 local function loadImageIndex()
   local dir = imageDir()
   local raw = dir ~= nil and noctalia.readFile(dir .. "/index.json") or nil
@@ -119,32 +158,27 @@ local function loadImageIndex()
   images = {}
   if type(data) == "table" then
     for key, rec in pairs(data) do
-      if type(rec) == "table" and type(rec.file) == "string" and noctalia.fileExists(rec.file) then
+      if type(rec) == "table" and type(rec.file) == "string" and string.sub(rec.file, 1, #dir + 1) == dir .. "/"
+        and noctalia.fileExists(rec.file) then
         images[tostring(key)] = rec
       end
     end
   end
-  -- files no index entry points at (a crash between writing and indexing)
-  local names = dir ~= nil and noctalia.listDir(dir) or nil
-  if type(names) == "table" then
-    local used = {}
-    for _, rec in pairs(images) do
-      used[rec.file] = true
-    end
-    for _, name in ipairs(names) do
-      local path = dir .. "/" .. name
-      if name ~= "index.json" and not used[path] then
-        noctalia.removeFile(path)
-      end
-    end
+  local used = { ["index.json"] = true }
+  for _, rec in pairs(images) do
+    used[string.match(rec.file, "[^/]+$")] = true
   end
+  clearDir(dir, used)
 end
 
+-- Forgets the image of an id; the file goes once no other id shares it.
 local function dropImage(key)
   local rec = images[key]
   if rec ~= nil then
     images[key] = nil
-    noctalia.removeFile(rec.file)
+    if not fileUsed(rec.file) then
+      noctalia.removeFile(rec.file)
+    end
   end
 end
 
@@ -176,26 +210,60 @@ local function decorate()
   end
 end
 
+-- Drops the images whose notification is confirmed gone (lib/capture.luau).
 local function pruneImages()
-  if owner == nil then
+  if owner == nil or next(images) == nil then
     return
   end
-  local ids = {}
+  local listed = {}
   for _, e in ipairs(entries) do
-    ids[e.id] = true
+    listed[e.id] = true
   end
-  local drop = capture.stale(images, owner, ids, os.time())
+  local drop = capture.stale(images, { owner = owner, listed = listed, onScreen = onScreen, now = os.time() })
   for _, key in ipairs(drop) do
     dropImage(key)
   end
-  if #drop > 0 then
+  -- remember which ones the history has shown: once one leaves it, it was
+  -- removed (or shown again, which markReopened clears)
+  local changed = #drop > 0
+  for key, rec in pairs(images) do
+    if listed[tonumber(key)] and not rec.listed and rec.owner == owner then
+      rec.listed = true
+      changed = true
+    end
+  end
+  if changed then
     saveImageIndex()
   end
 end
 
 local publish
+local recheckAt = nil -- nowMs of a refresh after a close's grace period
 
--- Images being converted, oldest first: { key, token, job, file, done }.
+-- dunst closed a notification: its image goes once the history shows it
+-- did not keep it (a refresh after the grace period checks).
+local function markClosed(id)
+  local rec = images[tostring(id)]
+  if rec ~= nil and rec.closed == nil then
+    rec.closed = os.time()
+    saveImageIndex()
+    -- the change feed refreshes at once; this one is for after the grace
+    recheckAt = now() + (capture.CLOSED_GRACE_S + 1) * 1000
+  end
+end
+
+-- "Show again": the notification leaves the history while it is on screen.
+local function markReopened(id)
+  local rec = images[tostring(id)]
+  if rec ~= nil then
+    rec.closed = nil
+    rec.listed = nil
+    rec.at = os.time()
+    saveImageIndex()
+  end
+end
+
+-- Images being converted, oldest first: { key, token, job, done }.
 local jobs = {}
 local current = {} -- key -> token of the newest capture of that id
 local JOB_SLICE_S = 0.006 -- per update(); Noctalia stops a callback at ~20 ms
@@ -219,12 +287,12 @@ local function keepImage(id, busName, image)
     saveImageIndex()
     return
   end
-  noctalia.mkdirAll(dir)
-  local stem = dir .. "/" .. key .. "-" .. string.format("%.0f", now()) .. "-" .. tostring(token)
   local function done(file)
     if current[key] ~= token then
       -- replaced meanwhile by a newer notification with this id
-      noctalia.removeFile(file)
+      if not fileUsed(file) then
+        noctalia.removeFile(file)
+      end
       return
     end
     current[key] = nil
@@ -240,11 +308,17 @@ local function keepImage(id, busName, image)
       saveImageIndex()
       return
     end
-    table.insert(jobs, { key = key, token = token, job = job, file = stem .. ".png", done = done })
+    table.insert(jobs, { key = key, token = token, job = job, done = done })
     setBusy(true)
   else
-    -- copied now: the sender may delete it when the notification closes
-    local file = stem .. "." .. capture.extension(image.path)
+    -- copied now: the sender may delete it when the notification closes.
+    -- The same file (path, size, mtime) is copied once.
+    local file = dir .. "/" .. capture.fileStem(png.crc32, image.path, noctalia.fileInfo(image.path))
+      .. "." .. capture.extension(image.path)
+    if noctalia.fileExists(file) then
+      done(file)
+      return
+    end
     noctalia.runAsync({ "cp", "--", image.path, file }, function(res)
       if res.exitCode == 0 then
         done(file)
@@ -265,15 +339,21 @@ local function runJobs()
       local result, err = j.job:step(math.max(0.001, stop - os.clock()))
       if result ~= nil then
         table.remove(jobs, 1)
-        if result == false then
+        local dir = imageDir()
+        if result == false or dir == nil then
           current[j.key] = nil
           noctalia.log("dunst-history: notification " .. j.key .. ": image not kept (" .. tostring(err) .. ")")
         else
-          local ok, werr = noctalia.writeFile(j.file, result)
+          -- named by content: an identical image is already on disk
+          local file = dir .. "/px-" .. j.job.contentId .. ".png"
+          local ok, werr = true, nil
+          if not noctalia.fileExists(file) then
+            ok, werr = noctalia.writeFile(file, result)
+          end
           if ok then
-            j.done(j.file)
+            j.done(file)
           else
-            noctalia.log("dunst-history: could not write " .. j.file .. ": " .. tostring(werr))
+            noctalia.log("dunst-history: could not write " .. file .. ": " .. tostring(werr))
           end
         end
       end
@@ -309,6 +389,18 @@ local function onCaptureRecord(line)
   end
 end
 
+-- The folder capture.sh created (it checks that this user owns it).
+local function useTmpDir(dir)
+  if type(dir) ~= "string" or string.sub(dir, 1, 1) ~= "/" or dir == tmpDir then
+    return
+  end
+  tmpDir = dir
+  clearDir(spoolDir())
+  loadImageIndex()
+  decorate()
+  publish()
+end
+
 local function onCaptureLine(line)
   if line == "" then
     return
@@ -318,7 +410,7 @@ local function onCaptureLine(line)
     local record = noctalia.json.decode(line)
     if type(record) == "table" then
       if record.type == "capture_file" then
-        -- only files capture.sh wrote into our spool folder
+        -- only files capture.sh wrote into the spool folder
         local dir = spoolDir()
         local path = tostring(record.path or "")
         if dir ~= nil and string.sub(path, 1, #dir + 1) == dir .. "/" and not string.find(path, "/../", 1, true) then
@@ -336,6 +428,7 @@ local function onCaptureLine(line)
         end
       elseif record.type == "capture_started" then
         status.capture = "listening"
+        useTmpDir(record.dir)
       elseif record.type == "capture_stopped" then
         status.capture = "reconnecting"
       elseif record.type == "capture_error" then
@@ -350,15 +443,7 @@ end
 
 local function startCapture()
   local dir = noctalia.pluginDir()
-  local spool = spoolDir()
-  if dir == nil or spool == nil then
-    status.capture = "error"
-    return
-  end
-  clearSpool()
-  noctalia.mkdirAll(spool)
-  local cmd = "exec /bin/sh " .. shellQuote(dir .. "/scripts/capture.sh") .. " " .. shellQuote(spool)
-  if not noctalia.runStream(cmd, onCaptureLine) then
+  if dir == nil or not noctalia.runStream("exec /bin/sh " .. shellQuote(dir .. "/scripts/capture.sh"), onCaptureLine) then
     status.capture = "error"
   end
 end
@@ -416,16 +501,20 @@ local function applySnapshot(text)
     owner = snap.owner ~= nil and (tostring(boot or "") .. "/" .. snap.owner) or nil
     status.daemon = "dunst"
     status.server = "dunst " .. snap.server.version
+    status.paused = snap.props.paused == true
+    status.displayed = tonumber(snap.props.displayedLength) or 0
+    status.waiting = tonumber(snap.props.waitingLength) or 0
+    -- unknown (nil) unless both were read: then nothing proves "gone"
+    local shown, waiting = tonumber(snap.props.displayedLength), tonumber(snap.props.waitingLength)
+    onScreen = (shown ~= nil and waiting ~= nil) and (shown + waiting) or nil
     if snap.history ~= nil then
       entries = history.fromHistory(snap.history, snap.uptime, snap.now or os.time())
       pruneImages()
       decorate()
     else
+      onScreen = nil
       status.error = "could not read dunst's history"
     end
-    status.paused = snap.props.paused == true
-    status.displayed = tonumber(snap.props.displayedLength) or 0
-    status.waiting = tonumber(snap.props.waitingLength) or 0
   end
   publish()
 end
@@ -482,6 +571,11 @@ local function onWatchLine(line)
         noctalia.log("dunst-history: " .. status.watchError)
       end
       publish()
+    end
+  else
+    local closed = capture.closedId(line)
+    if closed ~= nil then
+      markClosed(closed)
     end
   end
   scheduleRefresh()
@@ -574,6 +668,7 @@ local function runCommand(op, payload)
       publish()
     end
   elseif op == "pop" and id ~= nil then
+    markReopened(id)
     dunstCall("NotificationPopHistory", "u", tostring(id))
   elseif op == "remove" and id ~= nil then
     dunstCall("NotificationRemoveFromHistory", "u", tostring(id))
@@ -626,6 +721,10 @@ function update()
   if #jobs > 0 then
     runJobs()
   end
+  if recheckAt ~= nil and t >= recheckAt then
+    recheckAt = nil
+    scheduleRefresh(0)
+  end
   if refreshAt ~= nil and t >= refreshAt then
     refreshAt = nil
     refresh()
@@ -635,7 +734,7 @@ function update()
 end
 
 loadPersisted()
-loadImageIndex()
+removeOldImageFolders()
 noctalia.state.watch("command", onCommand)
 publish()
 startWatch()
